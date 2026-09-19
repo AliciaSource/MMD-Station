@@ -1,5 +1,11 @@
 # MMD Station Project Rules
 
+> Project root: `D:\MOD\BlenderAddonProjects\MMD-Station`. This file carries the
+> project-specific rules only.
+> Workspace-wide rules (project boundaries, temp-file cleanup, code-comment
+> language, testing strategy, DEV_LOG conventions, file organization, Blender
+> MCP) live in `..\AGENTS.md`; on conflict, this file wins.
+
 ## Localization
 
 - MMD Station is architecturally bilingual. Blender locales `zh_HANS`,

@@ -1,5 +1,13 @@
 # Development Log
 
+## 2026-09-19 - 项目规则拆分与 CLAUDE.md 退役
+
+- 工作区根 `AGENTS.md` 不再维护 Claude / Codex 双份同步副本，本项目原有的 `AGENTS.md` / `CLAUDE.md` 逐条对齐规则作废；此后 MMD Station 只维护一份项目规则。
+- 删除仓库内 `CLAUDE.md`（与 `AGENTS.md` 逐字相同的冗余副本）。已确认 `.githooks/pre-push`、`tools/`、`pack.ps1` 及其它脚本均未引用该文件，删除不影响安全扫描、打包或测试链路。
+- `AGENTS.md` 顶部补充项目根与工作区通用规则入口：项目边界、临时文件清理、代码注释语言、测试与验证策略、DEV_LOG 约定、文件整理、Blender MCP 等通用规则统一由上层 `D:\MOD\BlenderAddonProjects\AGENTS.md` 承载，本文件只保留项目专属规则（本地化、兼容性、凭据保护、发布后开发流程），冲突时以本文件为准。
+- 本轮只改文档与项目规则，未触碰 `mmd_station/` 源码、本地化目录、打包脚本、物理/IK/Morph 逻辑与版本号；稳定版 v1.0.3 不因文档改动重新进入 dev，`_version.py` 与 `bl_info["version"]` 保持原样。
+- 未运行 Blender 回归：改动不涉及 Blender API、注册、导出 hook 或用户可见文案，按风险相称原则不需要。本地提交只含 `AGENTS.md` / `CLAUDE.md` / `DEV_LOG.md`；工作树中原有的 `mmd_physics_solver_mmd_abi5.dll` 修改未提交。未 push / tag / 打包 / 发布。
+
 ## 2026-09-12 - v1.0.3 正式版
 
 - 用户本轮明确授权 push 和发布；将 `_version.py` 的 PRERELEASE 设为 None，保留 `(1, 0, 3)` 版本，不在发布后自动返回 dev。合并 PR #1、本地 Morph/材质功能和 IK 清除修复均随本版本交付；原有未提交 ABI5 DLL 保持原样，正式包只取已提交的 Git 内容。
