@@ -12,7 +12,7 @@
 - **拆分 ShapeKey 归类修正**：未启用 MMD Station 的独立探针，在 Blender 4.5.13 原生 `mesh.separate(type="MATERIAL")` 后同样观察到 97 个新拆分 Mesh 各有额外 `Basis.001`，原 Mesh 仍为 162 keys。因此此前“代理添加了 ShapeKey”的推断不成立。代理未改生产逻辑、没有删除任何 key；回归改为与实际拆分输入的完整有序名称并集严格比较，并新增原始顶点 ID 跟踪、162 个原 key 全顶点坐标 SHA256 一致、停止预览后所有拆分源 ShapeKey 坐标不变检查。误差和性能门槛不放宽。
 - 新增 `mmd_ik_memory_undo_regression`：无需本机资产，实际调用 `ed.undo` 验证 RNA 重建后的会话复用，同时覆盖正常非零姿态撤销、结构变更重建、关闭会话，以及自动/显式物理快照恢复边界。默认通用矩阵从 28 项增为 29 项。
 - 完整矩阵发现旧 `mmd_ik_authoring_lifecycle` 用例在实际 undo/redo 后错误手动执行 load/rebuild timer，没有执行 UI 真正调度的 undo-resume timer，留下失效 RNA 映射。测试现在调用实际调度的恢复回调，增加 undo 和 redo 后同一 session/solver 断言；三版本 authoring 保存与重开已通过，不靠失效 RNA 内存恰好尚未覆盖的偶然结果。
-- 同步 `AGENTS.md` / `CLAUDE.md`：凡新功能设计或旧功能调整涉及 Blender API，自动检查支持版本的 API 可用性、签名、默认值和运行行为，并按风险运行 4.4.x / 4.5 LTS / 5.2.x 回归。已有兼容层不是未来所有新 API 无条件自动兼容的保证。
+- 兼容性规则现统一维护在 `AGENTS.md`（原 `CLAUDE.md` 同步副本已退役）：凡新功能设计或旧功能调整涉及 Blender API，自动检查支持版本的 API 可用性、签名、默认值和运行行为，并按风险运行 4.4.x / 4.5 LTS / 5.2.x 回归。已有兼容层不是未来所有新 API 无条件自动兼容的保证。
 
 本次重新运行完整矩阵，再针对发现的问题复跑相关用例；同一配置的重复诊断不重复计数。最终共 **321/321 个 Blender 配置用例通过**，另有 **29/29 离线 pytest**（其中包含 5 项 i18n），合计 **350/350**。
 
