@@ -1,83 +1,67 @@
 # MMD Station Project Rules
 
-> Project root: `D:\MOD\BlenderAddonProjects\MMD-Station`. This file carries the
-> project-specific rules only.
-> Workspace-wide rules (project boundaries, temp-file cleanup, code-comment
-> language, testing strategy, DEV_LOG conventions, file organization, Blender
-> MCP) live in `..\AGENTS.md`; on conflict, this file wins.
-> `AGENTS.md` is this project's only maintained agent rule file. Update this
-> file directly and keep shared rules in the workspace `..\AGENTS.md`.
+> Project root: `D:\MOD\BlenderAddonProjects\MMD-Station`. Workspace-wide rules
+> live in `..\AGENTS.md`; on conflict, this file wins.
 
 ## Localization
 
-- MMD Station is architecturally bilingual. Blender locales `zh_HANS`,
-  `zh_HANT`, `zh_CN`, and `zh_TW` use the existing Chinese UI. Every other
-  Blender locale uses the shared English catalog.
-- Every new user-facing label, tooltip, enum label, status message, warning,
-  and error must be added to `mmd_station/i18n/catalog.py` in the same change.
-  Do not add a separate catalog for each non-Chinese locale.
-- Static Blender RNA and layout strings may remain Chinese source msgids.
-  Runtime-composed layout text must pass through `i18n.iface()`, and operator
-  reports must use `i18n.report()`.
-- Run `python -m pytest -q tests/test_i18n_catalog.py` after any UI change. The
-  coverage gate must stay green; do not bypass it by excluding a module or
-  user-facing string.
-- Run `tests/i18n_blender_smoke.py` in Blender 4.4 when changing the catalog,
-  translation lifecycle, locale policy, or UI boundary helpers.
+- Blender locales `zh_HANS`, `zh_HANT`, `zh_CN` and `zh_TW` use the existing
+  Chinese UI; every other locale uses the shared English catalog. Do not add
+  per-locale catalogs.
+- Add every new user-facing label, tooltip, enum label, status message, warning
+  and error to `mmd_station/i18n/catalog.py` in the same change.
+- Static RNA and layout strings may keep Chinese source msgids. Runtime-composed
+  layout text goes through `i18n.iface()`; operator reports use `i18n.report()`.
+- After any UI change run `python -m pytest -q tests/test_i18n_catalog.py`;
+  never bypass the coverage gate by excluding a module or string. When changing
+  the catalog, translation lifecycle, locale policy or UI boundary helpers, also
+  run `tests/i18n_blender_smoke.py` in Blender 4.4.
 
 ## Compatibility
 
-- Keep the product and package identity exactly `MMD Station` / `mmd_station`.
-- Preserve legacy `surface_proxy.*` operators, Scene property names, custom
-  properties, and saved `.blend` persistence identifiers.
-- Whenever a new feature design or an adjustment to existing behavior involves
-  Blender APIs, automatically review cross-version compatibility without waiting
-  for the user to request it. Prefer the shared `blender_compat.py` helpers;
-  check API availability, signatures, defaults, and runtime behavior across the
-  supported Blender versions. Run risk-appropriate multi-version regressions
-  using the current 4.4.x, 4.5 LTS, and 5.2.x matrix, and update that matrix when
-  supported versions change. Passing on one version is not evidence of general
-  compatibility; record any untested versions or version-specific limitations.
+- Keep the product and package identity exactly `MMD Station` /
+  `mmd_station`, and preserve legacy `surface_proxy.*` operators, Scene
+  property names, custom properties and saved `.blend` identifiers.
+- When a design or behavior change touches Blender APIs, review cross-version
+  compatibility unprompted: prefer the `blender_compat.py` helpers, check API
+  availability, signatures, defaults and runtime behavior, and run
+  risk-appropriate regressions on the 4.4.x / 4.5 LTS / 5.2.x matrix (update it
+  when supported versions change). Passing on one version proves nothing about
+  the others; record untested versions and version-specific limits.
 
-## Credential and private endpoint protection
+## Credentials and private endpoints
 
-- AI translation API keys, access tokens, passwords, client secrets, and real
-  AI translation service URLs are local-only data. Never place them in source,
-  tests, fixtures, documentation, logs, Git commits/tags, GitHub metadata,
-  generated ZIPs, or Release assets. `morph_ai_api_url` and
-  `morph_ai_api_key` must have empty source defaults; users enter both only in
-  Blender preferences stored outside this repository.
-- Before every push, run `python tools/security_scan.py --ref HEAD`. Never use
-  `git push --no-verify` to bypass the repository pre-push gate. Every clone
-  used for pushing must first run `tools/install_git_hooks.ps1`, which sets
-  `core.hooksPath=.githooks`.
-- `pack.ps1` must run the same security gate against the selected Git ref or
-  working-tree package and then scan the finished ZIP. A failed scan is a hard
-  stop: do not push, tag, upload, publish, or retain the rejected ZIP.
-- Placeholder endpoints under reserved example domains may appear only in
-  tests. Actual service endpoints and credential values must never be used as
-  fixtures. If a real credential is ever detected in a cloud-accessible
-  object, remove the object/history and revoke or rotate the credential before
-  continuing release work.
+- AI translation API keys, tokens, passwords, client secrets and real service
+  URLs are local-only: never put them in source, tests, fixtures, docs, logs,
+  commits/tags, GitHub metadata, ZIPs or Release assets. `morph_ai_api_url` and
+  `morph_ai_api_key` keep empty source defaults; users enter them only in
+  Blender preferences.
+- Placeholder endpoints under reserved example domains may appear only in tests.
+- Before every push run `python tools/security_scan.py --ref HEAD`; never use
+  `git push --no-verify`. Every clone used for pushing first runs
+  `tools/install_git_hooks.ps1` (sets `core.hooksPath=.githooks`).
+- `pack.ps1` runs the same scan on the selected ref or working tree, then scans
+  the finished ZIP. A failed scan is a hard stop: no push, tag, upload or
+  publish, and the rejected ZIP is deleted.
+- If a real credential ever reaches a cloud-accessible object, remove the object
+  and its history and revoke or rotate the credential before continuing release
+  work.
 
-## Post-release development workflow
+## Development and release
 
-- The first local modification after every stable release must automatically
-  reopen development mode before feature or bug-fix work continues. Do not wait
-  for the user to ask for a dev build separately.
-- Run `tools/dev_link.ps1` so the real Blender 4.4 add-on path
+- The first local change after a stable release reopens development mode
+  automatically: run `tools/dev_link.ps1` so
   `%APPDATA%\Blender Foundation\Blender\4.4\scripts\addons\mmd_station` is a
-  directory Junction to this repository's `mmd_station/` directory. Source
-  edits then take effect after Reload Scripts or a Blender restart.
-- Change `bl_info["version"]` from the last stable `X.Y.Z` to the next patch
-  `X.Y.(Z+1)` and set `_version.py` to `PRERELEASE = "dev"`. The panel and the
-  newest `DEV_LOG.md` heading must use the same `vX.Y.(Z+1)-dev` version. Do not
-  choose a minor or major increase unless the user explicitly requests it.
-- Reset `RELEASE_NOTES_NEXT.md` to an English `## Unreleased` section at the
-  start of the new development cycle. Merge later work on the same feature or
-  bug into one concise user-facing entry instead of appending duplicates.
-- Development uses the Junction and does not produce iterative ZIP packages.
-  Only a stable release sets `PRERELEASE = None`, packages from its exact tag,
-  and attaches that ZIP to the matching GitHub Release.
-- Local commits remain automatic after risk-appropriate validation. Push, tag,
-  and GitHub Release still require explicit user approval.
+  Junction to this repo's `mmd_station/`; bump `bl_info["version"]` to the next
+  patch and set `_version.py` to `PRERELEASE = "dev"`. The panel and the newest
+  `DEV_LOG.md` heading both read `vX.Y.(Z+1)-dev`. Bump minor/major only when
+  the user asks. Never substitute copying single files into the installed
+  add-on.
+- At the start of each cycle, reset `RELEASE_NOTES_NEXT.md` to an English
+  `## Unreleased` section; merge later work on the same feature or bug into one
+  concise user-facing entry.
+- Development produces no iterative ZIPs. Only a stable release sets
+  `PRERELEASE = None`, packages from its exact tag and attaches that ZIP to the
+  matching GitHub Release.
+- Local commits are automatic after risk-appropriate validation; push, tag and
+  GitHub Release require explicit user approval.
