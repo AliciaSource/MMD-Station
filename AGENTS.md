@@ -5,9 +5,8 @@
 > Workspace-wide rules (project boundaries, temp-file cleanup, code-comment
 > language, testing strategy, DEV_LOG conventions, file organization, Blender
 > MCP) live in `..\AGENTS.md`; on conflict, this file wins.
-> `AGENTS.md` is this project's only maintained agent rule file. Do not create
-> or synchronize `CLAUDE.md`; update this file directly and keep shared rules
-> in the workspace `..\AGENTS.md`.
+> `AGENTS.md` is this project's only maintained agent rule file. Update this
+> file directly and keep shared rules in the workspace `..\AGENTS.md`.
 
 ## Localization
 
