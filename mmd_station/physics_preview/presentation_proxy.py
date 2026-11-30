@@ -16,8 +16,25 @@ class SourceMeshState:
     hidden: bool
     hide_viewport: bool
     hide_render: bool
-    collection_names: tuple
+    collections: tuple
     modifier_visibility: tuple
+
+
+def _collection_ref(collection):
+    # A scene's master collection is not in bpy.data.collections, so it is
+    # recorded through its owning scene instead of by name.
+    for scene in bpy.data.scenes:
+        if scene.collection == collection:
+            return ("SCENE", scene.name)
+    return ("COLLECTION", collection.name)
+
+
+def _resolve_collection(ref):
+    kind, name = ref
+    if kind == "SCENE":
+        scene = bpy.data.scenes.get(name)
+        return scene.collection if scene is not None else None
+    return bpy.data.collections.get(name)
 
 
 def _eligible_meshes(meshes, armature, view_layer):
@@ -168,7 +185,8 @@ class PhysicsPresentationProxy:
                     bool(source.hide_viewport),
                     bool(source.hide_render),
                     tuple(
-                        collection.name for collection in source.users_collection
+                        _collection_ref(collection)
+                        for collection in source.users_collection
                     ),
                     tuple(
                         (
@@ -306,12 +324,13 @@ class PhysicsPresentationProxy:
 
         view_layer = bpy.context.view_layer
         storage_collection = bpy.data.collections.get(self.storage_collection_name)
+        restored = []
         for state in self.source_states:
             source = bpy.data.objects.get(state.name)
             if source is None:
                 continue
-            for collection_name in state.collection_names:
-                collection = bpy.data.collections.get(collection_name)
+            for ref in state.collections:
+                collection = _resolve_collection(ref)
                 if collection is not None and source.name not in collection.objects:
                     collection.objects.link(source)
             if (
@@ -319,6 +338,13 @@ class PhysicsPresentationProxy:
                 and source.name in storage_collection.objects
             ):
                 storage_collection.objects.unlink(source)
+            restored.append((state, source))
+        if storage_collection is not None:
+            bpy.data.collections.remove(storage_collection)
+        # Relinked objects enter view_layer.objects only once the view layer
+        # syncs; hide_set needs their new bases.
+        view_layer.update()
+        for state, source in restored:
             source.hide_viewport = state.hide_viewport
             if source.name in view_layer.objects:
                 source.hide_set(state.hidden)
@@ -332,5 +358,3 @@ class PhysicsPresentationProxy:
                     modifier.show_viewport, modifier.show_render = visibility[
                         modifier.name
                     ]
-        if storage_collection is not None:
-            bpy.data.collections.remove(storage_collection)

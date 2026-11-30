@@ -1,5 +1,15 @@
 # Development Log
 
+## 2026-11-30 - v1.0.4-dev 整个模型物理预览停止后根集合拆分网格消失修复
+
+- 稳定版 v1.0.3 后首个本地改动，重新进入开发模式：`tools/dev_link.ps1` 把真实 Blender 4.4 的 `addons\mmd_station` 换回源码 Junction（原独立正式安装被脚本移到同目录 `mmd_station.pre-dev-link-20261130-124102`，未删除），`bl_info` 升为 `(1, 0, 4)`，`_version.py` 设 `PRERELEASE = "dev"`，`RELEASE_NOTES_NEXT.md` 重置为 `## Unreleased`。
+- 用户在 Endfield 庄方宜工程（无界面导入，模型直接放在场景根集合）中用“整个模型”物理预览，点停止后 76 个按材质拆分的 Mesh 全部消失。根因在 `physics_preview/presentation_proxy.py`：构建代理时按名字记录源 Mesh 的 `users_collection`，再移入不链接场景的 `_Sources` 暂存集合；停止时用 `bpy.data.collections.get(name)` 链回，而场景根集合 `Scene Collection` 不在 `bpy.data.collections` 中，源 Mesh 从暂存集合解链后不属于任何集合。命名集合中的模型不受影响，所以此前未暴露。
+- 修复：记录时区分场景根集合，按所属 Scene 记为 `("SCENE", scene.name)`，普通集合记为 `("COLLECTION", name)`；停止时分别链回 `scene.collection` 或同名集合（`SourceMeshState.collection_names` 改名为 `collections`）。实测 4.4.3 / 5.2.1 刚链接后 `name in view_layer.objects` 仍为 False，所以先完成全部重链并删除暂存集合，执行一次 `view_layer.update()`，再恢复小眼睛、小相机和 modifier 开关。`physics_preview/README.md` 原写“源 Mesh 保留在原 Collection”与代码不符，改为如实描述暂存集合与恢复过程。合并条件、代理构建、ShapeKey 同步、IK/物理求解均未改动。
+- 新增自包含回归 `tests/presentation_proxy_collection_restore_regression.py` 并加入 `run_blender_matrix.py` 默认清单：mmd_tools 新建模型，多材质 Mesh 按材质拆成 4 个分片，分别放在当前场景根集合、根集合 + 另一场景根集合、仅命名集合、根集合 + 命名集合；构建、关闭代理后（及再刷新视图层后）逐对象断言集合归属、可见性、隐藏标志、modifier 开关与原状态一致，暂存集合与临时 Mesh 均已删除。修复前源码（HEAD 归档）在 4.4.3 / 5.2.1 上均于 “after close” 失败（根集合分片集合为空），修复后均通过。
+- 真实工程只读验证（不保存，SHA256 前后一致）：`庄方宜 (2)\Blender\..._02_手套.blend`（76 个 Mesh 全在根集合）与 `..._03_刚体组与集合.blend`（76 个 Mesh 在 `素体`）分别执行直接构建/关闭代理和 `runtime.start_preview` MODEL / `stop_preview`，4.4.3 与 5.2.1 均为停止后 76/76 链接、76/76 可见、状态差异 0、无残留集合；修复前源码在 02 工程上复现停止后 0/76 链接。
+- 回归：4.4.3 / 5.2.1 默认自包含矩阵 30 项共 60/60；真实资产 `New Folder/00.blend` 的分材质边缘预览与分材质物理、`達妮婭/36.blend` 展示代理共 6/6（`--jobs 1`）；离线 pytest 29/29；经真实 4.4 Junction 启用、版本 `(1, 0, 4)` dev、卸载烟测通过。本机没有 Blender 4.5 可执行文件，4.5 LTS 未测；改动只用到集合链接、`bpy.data.scenes`、`scene.collection` 与 `view_layer.update()`，这些 API 在 4.4 与 5.2 行为一致。
+- 版本 v1.0.4-dev，开发期不打 ZIP、不 push/tag。用户已打开的 Blender 4.4 仍运行旧代码，需重启或 Reload Scripts 才生效。原有未提交的 ABI5 DLL 修改保持原样，不纳入本次提交。日志超过 100 条，删去最旧两条（2026-08-28 Morph 详情智能材质添加与完整排序、Material Morph 详情批量显隐预设）。
+
 ## 2026-09-19 - 项目规则拆分与 CLAUDE.md 退役
 
 - 工作区根 `AGENTS.md` 不再维护 Claude / Codex 双份同步副本，本项目原有的 `AGENTS.md` / `CLAUDE.md` 逐条对齐规则作废；此后 MMD Station 只维护一份项目规则。
@@ -612,14 +622,3 @@
 ## 2026-08-28 - V0.1.8 Morph 详情列表默认八行高度
 
 - Material、UV、Bone、Group 的 Morph Offset 详情列表默认可见行数由 4 行调整为 8 行，使列表主体高度与右侧“增加、删除、置顶、上移、下移、置底、插入活动项前、插入活动项后”八个按钮对齐；三组按钮之间的半行间距保持不变。Vertex 详情不是 Offset `template_list`，不受本次调整影响。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
-
-## 2026-08-28 - V0.1.8 Morph 详情智能材质添加与完整排序
-
-- Material Morph 详情列表的 `+` 改为智能添加：读取当前 MMD Root 内全部已选 Mesh，活动 Mesh 优先，并按每个物体的材质槽顺序收集所有非空材质；共享材质与当前 Morph 已存在材质按材质 datablock 去重，避免重复 offset 造成叠加。新增项写入对应 `related_mesh` / `material`，作为连续块插入蓝色活动详情行下方，并将第一条新增项设为活动行。未选中本模型 Mesh 或没有可新增材质时明确取消并提示。UV、Bone、Group 详情页的 `+` 仍保持新增空 offset 的原逻辑。
-- Material、UV、Bone、Group 的详情列表右侧统一补齐六个移动入口：置顶、上移、下移、置底、插入活动项前、插入活动项后；与主 Morph 列表一致分为“增加/删除”“四向排序”“活动项前后插入”三组。排序只处理已勾选详情行，保持多选块内部顺序与蓝色活动行，活动行属于勾选块时拒绝前后插入。Vertex 详情行是按模型实时汇总的 Mesh/ShapeKey 命中结果，不是可写回 PMX 的 offset 集合，因此不显示无语义的增删/排序入口。
-- Blender 4.4.3 headless 回归覆盖：多选 Mesh 的多材质槽收集、共享材质去重、活动行后插入、重复添加拒绝、其它 Tab 保留空 offset 添加，以及六种详情排序和活动行保护；`mmd_morph_editor_regression.py` 输出 `MMD_MORPH_EDITOR_REGRESSION_OK`，完整 `headless_smoke.py` 输出 `MMD_SKIRT_PROXY_CREATOR_SMOKE_OK`。`python -m py_compile` 与 `git diff --check` 通过。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
-
-## 2026-08-28 - V0.1.8 Material Morph 详情批量显隐预设
-
-- 在 Material Morph 详情面板的运算模式控件上方新增并排的 `预设：隐藏` 与 `预设：显示`，仅批量处理当前 Material Morph 详情列表中已勾选的 offset 行；没有勾选时明确取消并提示，不修改蓝色活动行或其它未勾选行。所有详情列表统一新增 `全选 / 全不选 / 反选`：Material、UV、Bone、Group 操作当前 Morph 的 offset 行，Vertex 操作当前 Morph 命中的 Mesh 行。
-- 两个预设都把运算模式设为 `ADD`，并完整清零 Specular RGB、Shininess、Ambient RGB、Edge Weight、Base/Sphere/Toon Texture RGBA，避免旧参数残留；`隐藏`将 Diffuse Alpha 与 Edge Alpha 设为 `-1`，`显示`将两者设为 `1`，Diffuse/Edge RGB 均为 `0`。应用后立即重新计算当前 Morph Root，使非零滑条下的材质输出同步更新。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
