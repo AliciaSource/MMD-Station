@@ -1,5 +1,16 @@
 # Development Log
 
+## 2026-12-03 - v1.0.4-dev 恢复固定工具链并用 VC10 SP1 重建 MMD 目标解算器
+
+- 上一条记录的阻塞已解除：经用户同意，从微软下载 `VC-Compiler-KB2519277.exe` 与 `GRMSDKX_EN_DVD.iso`（大小、签名、SHA1 均核对），只解包不安装，放在 `D:\Tools\mmd-station-toolchains`。取得与解包步骤写进 `native/mmd_physics_solver_mmd/README.md`。
+- `build.ps1` 不再默认从 `%TEMP%` 找工具链（上次就是被系统清理掉的），改为 `MMD_TOOLCHAIN_ROOT`，未设置时用 `%LOCALAPPDATA%\mmd-station-toolchains`。编译器版本校验（`cl 16.00.40219.01`）不变。
+- 重建 `mmd_physics_solver_mmd_abi6.dll`：源码为当前 HEAD（含 `mmd_solver_step_raw`），VC10 SP1，`/fp:fast /Ox`，原生测试 14/14。SHA256 由 `E84D2660…` 变为 `2239056B02995E1C20644134B470207E58312B301E5B52ED39A55724928CA619`。ABI 仍为 6，只多一个导出。
+- 逐步对照（`tests/mmd_raw_multistep_parity.py`，4.4.3）：重建后的 DLL 在受控条件（挂采集钩子）下第 1 步 339 / 339、4068 / 4068 个浮点逐位相同；不挂钩子 165 / 339。重建前用现用 MSVC 构建的同一份源码是 46 / 339。第 2 步之后的不一致来自轨迹本身（MMD 在两步之间复位），不能用来判断连续模拟。
+- 影响范围：所有使用「MMD 本体」目标的物理预览与烘焙，数值会与重建前略有不同（更接近 MMD）。PMX 编辑器目标的 DLL 未动。
+- 验证：4.4.3 / 5.2.1 默认自包含矩阵 62/62；真实资产 19 项共 38/38（达妮婭 04 / 06 / 36、New Folder 00、Test 07，含预览管线、延迟、IK 隔离与交接、清空姿态、分材质代理、极速播放、共存）；离线 pytest 29/29。真实工程只读，SHA256 前后一致。
+- 部署状态：替换时用户的 Blender 正占用旧 DLL，旧文件被改名为 `mmd_physics_solver_mmd_abi6.in-use-old.dll` 留在同目录，不入 Git，待 Blender 全部关闭后删除。已打开的 Blender 仍在用旧 DLL，重启后才加载新的。
+- 未做：真实 MMD 连续播放的不复位轨迹、自然状态下 broadphase 顺序的验证、PMX 编辑器目标的工具链与对照。未打包、未 push。
+
 ## 2026-12-03 - v1.0.4-dev 与其它物理体系共存：实测、极速模式不接管模拟网格、共存回归
 
 - 用户要求去掉模型的一部分 MMD 物理、换成其它插件的骨骼物理或软体 / 布料时「能兼容而不是报错」。在真实资产 `鳴潮-達妮婭/Test/07.blend` 上逐项实测当前行为：删掉胸部 9 个刚体而留下 13 个悬空 Joint、再连 Joint 一起删、另一个系统每 tick 改写被释放的胸部骨、给模型网格加布料和软体修改器，预览均正常运行，没有异常、自动重置或 tick 失败。
@@ -646,7 +657,3 @@
 ## 2026-08-28 - V0.1.8 Morph AI 紧凑 PascalCase 英文名
 
 - Morph AI 翻译要求改为不使用空格、每个英文单词首字母大写的紧凑 PascalCase 风格，以在 16 字符限制内保留更多语义。除 Prompt 约束外，插件会在 API 返回后本地将每段连续英文词首字母大写并删除全部空白，再执行既有的符号序列与最大长度硬校验；例如 `cross eyed` 规范为 `CrossEyed`，`+lower eyes` 规范为 `+LowerEyes`，`cross-eyed` 在保留连字符的同时规范为 `Cross-Eyed`。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
-
-## 2026-08-28 - V0.1.8 Morph AI 翻译长度与符号硬校验
-
-- Morph AI 翻译 Prompt 新增硬要求：英文名尽量简短，包含空格和符号在内最多 16 个 Unicode 字符。API 返回后插件再次逐项检查实际长度，并提取原名称与翻译结果中的数字、标点和符号序列进行一致性校验；任何一项超过 16 字符或丢失、替换、调换原符号时，整批翻译取消且不覆盖任何 `name_e`。回归覆盖合法短名称、超长名称拒绝和 `+` 被错误改成 `-` 时的符号拒绝。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。

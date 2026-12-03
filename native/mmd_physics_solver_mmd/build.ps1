@@ -11,14 +11,19 @@ $crateRoot = $PSScriptRoot
 $projectRoot = Split-Path (Split-Path $crateRoot -Parent) -Parent
 $destination = Join-Path $projectRoot "mmd_station\physics_preview\bin\win_amd64"
 
+# Extracted toolchains live outside %TEMP%, which the system cleans up.
+$toolchainRoot = $env:MMD_TOOLCHAIN_ROOT
+if (-not $toolchainRoot) {
+    $toolchainRoot = Join-Path $env:LOCALAPPDATA "mmd-station-toolchains"
+}
 if (-not $Vc10Sp1Root) {
-    $Vc10Sp1Root = Join-Path $env:TEMP "vc10sp1-portable\Program Files(64)\Microsoft Visual Studio 10.0"
+    $Vc10Sp1Root = Join-Path $toolchainRoot "vc10sp1\Program Files(64)\Microsoft Visual Studio 10.0"
 }
 if (-not $Vc10Root) {
     $Vc10Root = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio 10.0"
 }
 if (-not $WinSdk71Root) {
-    $WinSdk71Root = Join-Path $env:TEMP "spx-winsdk71-portable\Program Files\Microsoft SDKs\Windows\v7.1"
+    $WinSdk71Root = Join-Path $toolchainRoot "winsdk71\Program Files\Microsoft SDKs\Windows\v7.1"
 }
 $vcRoot = Join-Path $Vc10Sp1Root "VC"
 $sdkRoot = $WinSdk71Root

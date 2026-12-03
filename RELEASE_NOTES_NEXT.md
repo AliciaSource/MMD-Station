@@ -11,3 +11,5 @@
 - Rearrange the physics preview panel: status in the title row, scope, models, display and transport first; solver settings, rigid body tools and notes in collapsible sections.
 
 - Fast Mode gets its own playback: each frame's pose is read from Blender once and cached, then the add-on plays the motion with physics at display rate without advancing Blender's timeline. The solver steps on a worker thread while Blender redraws.
+
+- Rebuild the MMD-target physics solver with the pinned Visual C++ 2010 SP1 compiler. A build made with a current compiler matched MikuMikuDance on only 46 of 339 bodies after one step; the rebuilt solver matches all 339 in the controlled single-step comparison.

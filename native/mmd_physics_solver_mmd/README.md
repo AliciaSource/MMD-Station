@@ -40,18 +40,31 @@ MMD 每次播放产生的宿主层差异算作 native core parity。
 .\build.ps1
 ```
 
-`build.ps1` 要求：
+`build.ps1` 要求（`<工具链根>` 取环境变量 `MMD_TOOLCHAIN_ROOT`，未设置时为
+`%LOCALAPPDATA%\mmd-station-toolchains`；不要放在 `%TEMP%`，系统会清理）：
 
-- Visual C++ 2010 SP1 compiler update，默认路径：
-  `%TEMP%\vc10sp1-portable\Program Files(64)\Microsoft Visual Studio 10.0`；
+- Visual C++ 2010 SP1 compiler update（`cl 16.00.40219.01`），默认路径：
+  `<工具链根>\vc10sp1\Program Files(64)\Microsoft Visual Studio 10.0`；
 - Visual Studio 2010 RTM headers，默认路径：
   `%ProgramFiles(x86)%\Microsoft Visual Studio 10.0`；
 - Windows SDK 7.1，默认路径：
-  `%TEMP%\spx-winsdk71-portable\Program Files\Microsoft SDKs\Windows\v7.1`；
+  `<工具链根>\winsdk71\Program Files\Microsoft SDKs\Windows\v7.1`；
 - 当前稳定版 Rust / Cargo 与 Visual Studio build environment。
 
 可分别通过 `MMD_VC10_SP1_ROOT`、`MMD_VC10_ROOT`、`MMD_WINSDK71_ROOT`、
-`MMD_VSDEVCMD` 覆盖路径。输出复制到：
+`MMD_VSDEVCMD` 覆盖路径。
+
+取得工具链（只解包，不安装）：
+
+1. 从微软下载 `VC-Compiler-KB2519277.exe`（126,890,440 字节，微软签名，版本
+   10.0.40219.303）和 `GRMSDKX_EN_DVD.iso`（598,589,440 字节，SHA1
+   `9203529F5F70D556A60C37F118A95214E6D10B5A`）。
+2. `VC-Compiler-KB2519277.exe /x:<临时目录> /q`，再
+   `msiexec /a <临时目录>\vc_stdamd64.msi /qn TARGETDIR=<工具链根>\vc10sp1`。
+3. 挂载 ISO，
+   `msiexec /a <盘符>:\Setup\WinSDKBuild_amd64\WinSDKBuild_amd64.msi /qn TARGETDIR=<工具链根>\winsdk71`。
+
+输出复制到：
 
 `mmd_station\physics_preview\bin\win_amd64\mmd_physics_solver_mmd_abi6.dll`
 
