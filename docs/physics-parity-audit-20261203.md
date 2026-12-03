@@ -1,0 +1,73 @@
+# 物理解算 DLL 对齐证据审计（2026-12-03）
+
+只读审计，未运行 MMD 或 PMX 编辑器，未修改任何文件。`R` 指仓库根目录。
+【实】= 在文件或二进制里核实过；【记】= 只在日志里有记载。
+
+**结论：** 对真实程序的通过记录只有一条：MMD 目标、一个模型、一个 Bullet 步，而且用的是已经不再发布的 DLL。PMX 编辑器方向没有可复现的证据。现在发布的 abi6 DLL 用的编译器与该结论依赖的编译器不同，且从未与任何一个目标程序比对过。
+
+## 1. 两个 crate 实际实现了什么
+
+**共同点【实】**
+- 都内置 `mmd-anim-physics-bullet 0.4.1` 与 Bullet 2.75，单精度，`BT_USE_SSE`，x64。
+- 固定步长 1/60（`native/mmd_physics_solver/src/lib.rs:524`、`native/mmd_physics_solver_mmd/src/lib.rs:680`）；最大子步默认 10，范围 1–32（`mmd_station/physics_preview/ui.py:289-295`）；求解迭代 10 次。
+- Bullet 默认参数未改：ERP 0.2、ERP2 0.1、CFM 0、不用 split impulse、warm start 0.85；碰撞边距 0.04。
+- 关闭休眠，`m_additionalDamping=false`；重力为宿主值乘 10；地面是 `btStaticPlaneShape`，分组 0x8000。
+- Joint 用 `btGeneric6DofSpringConstraint(a,b,frameA,frameB,true)`，`addConstraint(c,false)`。0 型刚体质量为 0 并带 `CF_KINEMATIC_OBJECT`。
+
+**PMX 目标【实】**（`native/mmd_physics_solver/vendor/mmd-anim-physics-bullet/native/mmd_bullet_api.cpp`）
+- 世界：`btSoftRigidDynamicsWorld` + `btSoftBodyRigidBodyCollisionConfiguration` + `btDbvtBroadphase`；缩放 12.5。
+- 特殊处理：手写 box 惯性；sin/cos 取自运行时加载的 `msvcr100.dll`；Z 向线性刚度写到轴 1；角弹簧始终启用；始终调用 `setEquilibriumPoint()`。
+- `build.ps1:79-97` 固定 VS2013 RTM `cl 18.00.21005.1`，`/fp:fast /GL`，LTCG。
+
+**MMD 目标【实】**（`native/mmd_physics_solver_mmd` 下同名文件）
+- Bullet 源码与 PMX 目标的那份有 22 个文件不同。来源记录自相矛盾：`MMD_SOURCE_REVISION.txt` 写 `3da9c832`，vendor 的 `README.md` 写 `f919baf0`。
+- 世界：`btDiscreteDynamicsWorld` + `bt32BitAxisSweep3`（±10000）。该 crate 的 `README.md:12` 写的是 `btDbvtBroadphase`，与代码不符。
+- 地面反弹 0.88；初始调用一次 `stepSimulation(0,10,1/60)`；缩放 1.0。
+- 只有刚度大于 0 才启用弹簧，有弹簧才设平衡点；Joint 坐标系与骨骼跟随旋转通过运行时加载的 `d3dx9_43.dll` 计算。
+- `build.ps1:75-97` 固定 VC10 SP1 `cl 16.00.40219.01`，`/fp:fast /Ox`。
+
+**证据之后步进方式改过【实】：** 提交 `d05a91f`（2026-08-31）起，两个 `step()` 循环都改成每个子步各调一次 `stepSimulation(step,1,1/60)`，每次之前把所有骨骼跟随刚体设为缓存目标的 nlerp 加归一化结果。`DEV_LOG.md` 把这记为有意改动。
+
+## 2. 对照证据
+
+下列测试都不在 `tests/run_blender_matrix.py` 的默认清单里，全部是手动项。
+
+| 测试 | 比对对象 | 判定 | 状态 |
+|---|---|---|---|
+| `tests/mmd_raw_core_parity.py` | 真实 MMD 9.32 x64，对注入的隐藏 MMD 的 `stepSimulation` 做虚表钩子 | float32 逐位，339 个刚体，**一步** | 首次 165/339 失败；后来 339/339、4068/4068 通过 |
+| `tests/rossi_four_way_bone_parity.py` | 经 MMDBridge 取真实 MMD 的骨骼矩阵，第 0–4 帧，680 根骨 | 逐位 | MMD IK + MMD DLL 为 346–349/680；mmd_tools + MMD DLL 为 6/680 |
+| `mmd_runtime_physics_oracle.py`、`mmd_runtime_bone_oracle.py` | 外部 `--oracle` 文件 | 逐位 | 仓库里没有 oracle 文件，没有通过记录 |
+| `pmx_runtime_bone_parity.py` | PMX DLL 与自己（两条适配路径） | 逐位 | 通过，但不涉及 PMX 编辑器数据 |
+| `pmx_physics_reader_regression.py` | mmd_tools 的 PMX 解析 | 字段相等 | 不是物理测试 |
+| `mmd_tools_root_motion_metric.py` | 外部 oracle | 只打印误差，无断言 | — |
+
+唯一一次真实通过的细节【实】：
+- 模型与动作：`Rossi Ver1.0.pmx` + `m7_teo_0918.vmd`。轨迹还在：`_archive/headless-validation-runs/mmd-raw-core-parity-20260818/rossi_mmd_raw_trace_constraints.bin`。
+- 这个 oracle 是受控的：钩子在被比较的那一步之前移除并重新加入全部刚体，恢复保存的初始状态。
+- 通过记录对应 DLL 的 SHA256 是 `12EA03E1…`，见 `mmd-raw-core-parity-fixed-20260818/summary.json`。
+- 这个测试今天按原样跑不了：它钩的是 `mmd_physics_solver_mmd.dll`，而 `ffi.py` 加载的是 `..._mmd_abi6.dll`。
+
+四方比对【实】（`rossi-four-way-bit-parity-20260818/summary.json`）：MMD 与自己的第二次运行只有 670–673/680 相等；插件最好组合的最大分量误差 1.88；`"confirmed_end_to_end_combinations": 0`。
+
+PMX 对 PmxNLib 只有日志记载【记】：历史日志（`git show 249193a:DEV_LOG.md`）声称 120 帧的原始 `btTransform` 字节完全相同（Rossi、達妮婭、Laevatain），用的是一次性 harness。harness 和轨迹不在仓库、Git 历史和 `_archive` 里，这些日志条目也已被轮替出当前 `DEV_LOG.md`。
+
+项目自己写下的保留意见【实】：
+- `docs/blender-compatibility-validation.md`：依赖外部 MMD oracle 的诊断「未执行」；`mmd_raw_core_parity`「不作为本轮 ABI6 兼容验收」。
+- `mmd_station/physics_preview/README.md`：「不能把视觉近似写成已证明的逐帧一致」。
+- 面向用户的最强表述仍在：`ui.py:285`「使用已与 PmxNLib 2.5 对齐的 DLL」。
+
+## 3. 本机上的目标程序【实】
+
+- `D:\MMD\MikuMikuDance_v932x64\MikuMikuDance.exe`：x64 原生，Ver.9.32。Bullet 链接在 exe 内部（字符串 "Bullet Physics Library Ver.2.75"，RTTI 有 `btDiscreteDynamicsWorld`、`bt32BitAxisSweep3`、`btGeneric6DofSpringConstraint`）。导入 `MSVCR90.dll`。该目录下的 `d3d9.dll` 与 58 KB 的 `d3dx9_43.dll` 是 MMDBridge 的代理。
+- 其它 x64 MMD 副本：`D:\MMD\MikuMikuDance\MikuMikudance.exe`、`D:\MMD\MikuMikuDance\MikuMikuBridge*\MikuMikuDance.exe`。
+- PMX 编辑器 0.2.5.4 在 `D:\MMD\PE\PE0254`。物理在 `Lib\System\x64\PmxNLib.dll`（x64 混合模式 C++/CLI），RTTI 有 `btSoftRigidDynamicsWorld`、`btGeneric6DofSpringConstraint`，没有 Bullet 版本字符串。x86 版是另一份构建，从未比对过。
+
+## 4. 缺口
+
+1. **发布的二进制不是被测的那一个【实】。** 通过的 DLL 只存在于 Git 的 `249193a`。v1.0.1–v1.0.3 发布的 MMD 目标是 `E84D2660…`、PMX 目标是 `7571AB5D…`，Rich 头里没有 VC10 SP1 或 VS2013 RTM 的目标文件，C++ 目标是 MSVC 14.44。日志自己测过只换编译器就从 339 降到 310，也写过「发布前必须重建」，但没有提交过重建。
+2. **证据之后源码改过【实】。** 通过记录之后有四次原生提交，包括第 1 节的步进改动，没有重跑对照。
+3. **范围。** 只比了一个模型、从钩子复位状态起的一步。多步轨迹、速度、接触持续、多子步帧都没和 MMD 比过。端到端是 349/680。
+4. **MMD 自身不可逐位重复**（670–673/680），端到端的 bit 级结论没有固定参照。
+5. **PMX 方向没有可复现证据。** 另外 `PmxNLib.dll` x64 的链接器是 VS2013 Update 5（40629），构建脚本却以「PmxNLib 是 RTM」为由固定 21005。PmxNLib 内 Bullet 的修订版本未核实。
+6. **x87 与 SSE 不是问题所在。** 被比的两个原程序都是 x64。
+7. **宿主解析的运行库。** 结果依赖宿主进程解析到哪一份 `msvcr100.dll` 和 `d3dx9_43.dll`，而 MMD 用的是 `MSVCR90.dll` 的数学函数。
