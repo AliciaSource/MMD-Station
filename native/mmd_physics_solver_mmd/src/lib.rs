@@ -723,6 +723,19 @@ impl Solver {
         Ok(())
     }
 
+    /// One `stepSimulation` call with the caller's delta time and substep limit.
+    ///
+    /// Bone-following bodies keep the motion state the caller set; nothing is
+    /// interpolated. This is the call pattern of MikuMikuDance itself.
+    fn step_raw(&mut self, dt: f32, max_substeps: u32) -> Result<(), String> {
+        if !dt.is_finite() || dt < 0.0 {
+            return Err("delta time must be non-negative and finite".to_owned());
+        }
+        self.world
+            .step_with_fixed_substep(dt, max_substeps.clamp(1, 32) as i32, 1.0 / 60.0)
+            .map_err(|error| error.to_string())
+    }
+
     fn transforms(&self, output: &mut [Transform]) -> Result<(), String> {
         if output.len() < self.bodies.len() {
             return Err("output transform buffer is too small".to_owned());
@@ -1239,6 +1252,23 @@ pub unsafe extern "C" fn mmd_solver_step(handle: *mut c_void, dt: f32, substeps:
             return 0;
         };
         solver.step(dt, substeps).is_ok() as i32
+    })
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+///
+/// `handle` must be a live handle returned by `mmd_solver_create`.
+pub unsafe extern "C" fn mmd_solver_step_raw(
+    handle: *mut c_void,
+    dt: f32,
+    max_substeps: u32,
+) -> i32 {
+    ffi_guard(0, || {
+        let Some(solver) = (unsafe { (handle as *mut Solver).as_mut() }) else {
+            return 0;
+        };
+        solver.step_raw(dt, max_substeps).is_ok() as i32
     })
 }
 

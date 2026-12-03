@@ -1,6 +1,7 @@
 """Generated English catalog for the existing Chinese MMD Station msgids."""
 
 ENGLISH = {
+    "当前物理 DLL 不提供原始步进接口": "This physics DLL has no raw stepping entry",
     "极速播放": "Fast Playback",
     "由插件按缓存的动作姿态播放，不推进 Blender 时间线；首次经过的帧会先由 Blender 求值一次": "The add-on plays the motion from cached poses without advancing Blender's timeline; a frame is evaluated by Blender once the first time it is reached",
     "从当前位置播放；到达末尾后再次播放会回到起点并重置物理": "Play from the current position; playing again after the end returns to the start and resets physics",

@@ -212,6 +212,13 @@ class SolverLibrary:
             dll.mmd_solver_set_body_target_position_if_near.restype = ctypes.c_int32
         dll.mmd_solver_step.argtypes = (ctypes.c_void_p, ctypes.c_float, ctypes.c_uint32)
         dll.mmd_solver_step.restype = ctypes.c_int32
+        if hasattr(dll, "mmd_solver_step_raw"):
+            dll.mmd_solver_step_raw.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_float,
+                ctypes.c_uint32,
+            )
+            dll.mmd_solver_step_raw.restype = ctypes.c_int32
         dll.mmd_solver_get_transforms.argtypes = (
             ctypes.c_void_p,
             ctypes.POINTER(Transform),
@@ -418,6 +425,15 @@ class Solver:
 
     def step(self, dt, substeps):
         if not self.library.dll.mmd_solver_step(self.handle, float(dt), int(substeps)):
+            raise RuntimeError("Rust 物理求解步骤失败")
+
+    def step_raw(self, dt, max_substeps):
+        """One stepSimulation call; bone-following bodies keep the targets set through
+        set_body_target_basis. For oracle replays."""
+        dll = self.library.dll
+        if not hasattr(dll, "mmd_solver_step_raw"):
+            raise RuntimeError("当前物理 DLL 不提供原始步进接口")
+        if not dll.mmd_solver_step_raw(self.handle, float(dt), int(max_substeps)):
             raise RuntimeError("Rust 物理求解步骤失败")
 
     def transforms(self):

@@ -1,5 +1,15 @@
 # Development Log
 
+## 2026-12-03 - v1.0.4-dev MMD 目标解算器逐步对照：历史通过可复现，现用构建不是 bit 级
+
+- 目的：核实「两个解算 DLL 已 bit 级还原」的说法。归档的 MMD 9.32 x64 原始轨迹（`_archive/headless-validation-runs/mmd-raw-core-parity-20260818/`）里其实录了 20 个正步长调用，旧测试 `mmd_raw_core_parity.py` 只比第一个就 `break`。
+- 新增手动测试 `tests/mmd_raw_multistep_parity.py`：逐个重放全部调用，每步喂入轨迹里的骨骼跟随刚体矩阵并比较 339 个刚体的 12 个变换浮点，输出首个偏离的刚体、分量与两边的十六进制值，写 JSON 报告。可用 `SPX_MMD_ORACLE_DLL` 换被测 DLL、`SPX_MMD_ORACLE_HOOK` 挂采集钩子。
+- 原生源码新增 `mmd_solver_step_raw`（`native/mmd_physics_solver_mmd/src/lib.rs`）：单次 `stepSimulation(dt, maxSubSteps, 1/60)`，不改动骨骼跟随刚体，即 MMD 本体的调用方式。`ffi.py` 以可选方式绑定，旧 DLL 没有该导出时 `Solver.step_raw` 报错。**DLL 未重建**，发布的 `mmd_physics_solver_mmd_abi6.dll`（`E84D2660…`）保持不变，所以此入口目前只存在于源码。
+- 实测（4.4.3）：提交 `249193a` 里的 `12EA03E1…`（VC10 SP1 构建）挂钩子时第 1 步 339 / 339 逐位相同，不挂钩子 165 / 339；当前源码用现用 MSVC 14.4x 构建、挂钩子时起始状态 310 / 339、第 1 步后 46 / 339；发布的 abi6 因 `step()` 每子步覆盖骨骼跟随刚体，无法用原始轨迹判定。第 2 步起所有被测 DLL 都只有 44 / 339，原因在轨迹本身：MMD 在多数相邻调用之间把全部 295 个动态刚体改写并把速度清零，这份轨迹不是连续模拟。
+- 重建被卡住：`build.ps1` 依赖的 VC10 SP1 与 Windows SDK 7.1 便携目录放在 `%TEMP%`，文件已被系统清理，只剩空目录；已安装的 VC10 是 RTM 且没有配套的 SDK 头文件。重新取得需要下载，未获用户同意前不做。
+- 完整结论与下一步所需条件写入 `docs/physics-parity-audit-20261203.md` 第 5 节，设计文档第 6 节同步了 S1 进展。
+- 行为边界：未改任何运行时行为与二进制；`ffi.py` 只多一个可选绑定。验证：4.4.3 / 5.2.1 默认自包含矩阵 62/62，离线 pytest 29/29。实验用的 DLL 与旧包快照只放在会话临时目录，已清理。未打包、未 push。
+
 ## 2026-12-03 - v1.0.4-dev 极速模式自带播放：动作姿态缓存、后台线程解算、顶点去重
 
 - 用户问「极速模式动起来为什么只有十多帧、能不能优化」。实测拆分：手动改一根骨骼时，纯 Blender、不开任何物理就只有庄方宜 7.9 帧、心月狐 10.5 帧（重修改器关掉）；极速模式下同样的操作 13–16 帧，其中庄方宜约 48 ms 是 Blender 重绘大纲、属性等其它编辑器（改用不发通知的写法后 79.5 → 31.8 ms），心月狐约 36 ms 是 Blender 对骨架求值。Blender 自己播放动作：庄方宜 12.8 帧、心月狐 9.3 帧。结论是瓶颈在 Blender 对用户骨架的求值与界面重绘，与显示方式无关。
@@ -635,9 +645,3 @@
 ## 2026-08-28 - V0.1.8 Morph AI 基础地址自动补全 V1
 
 - Morph AI 设置中的地址字段改为只填写服务端基础地址，例如 `https://api.example.com`；插件请求时固定自动追加 `/v1/chat/completions`，用户不再填写 `/v1`。设置弹窗打开与确认保存时会把旧配置末尾的 `/v1` 规范化移除；请求构造仍兼容尚未重新保存的旧 `/v1` 配置，保证不会产生重复的 `/v1/v1`。回归覆盖纯基础地址与旧 `/v1/` 地址均生成同一个最终 endpoint。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
-
-## 2026-08-28 - V0.1.8 Morph AI 英文名批量翻译
-
-- Morph 编辑器名称批处理行新增 `AI翻译` 和相邻的设置图标。设置弹窗提供 OpenAI-compatible API 请求地址、隐藏显示的 API Key 与用户自填模型名；地址只填写到 `/v1`，插件调用时自动追加 `/chat/completions`。三项配置存储在插件 `AddonPreferences` 而非 Scene，并在确认设置时保存 Blender 用户首选项，因此不会随新建或切换 `.blend` 工程丢失；相同设置也可在 Blender Add-ons 首选项中编辑。
-- `AI翻译` 只读取当前 Morph 类型 Tab 中已勾选项，将日文或中文 `name` 一次批量提交，并要求模型返回与输入严格等长、顺序一致的 JSON 字符串数组。提示词明确要求保留原名称中的符号、数字、空格、下划线、括号与正负号；仅在整批响应可解析且数量完全匹配时才统一覆盖 `name_e`，避免部分失败或错位污染名称。HTTP、连接、JSON 和数量错误都会保留原英文名并在面板提示。
-- Blender 4.4.3 回归以隔离的模拟 API 覆盖当前 Tab 多选翻译、英文名回填、空选择拒绝及带 Markdown code fence 的 JSON 解析，不发出真实网络请求；`mmd_morph_editor_regression.py` 输出 `MMD_MORPH_EDITOR_REGRESSION_OK`。另以真实安装入口在 `--factory-startup` 下启用插件，确认全局 `AddonPreferences` 及 URL/API Key/模型三项属性可读取，输出 `MORPH_AI_GLOBAL_PREFS_OK`。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
