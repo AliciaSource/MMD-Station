@@ -28,7 +28,7 @@ CASES = (
     "mmd_ik_memory_undo_regression",
     "mmd_ordering_user_control_regression", "mmd_rigid_scale_diagnostic_regression",
     "mmd_shadow_regression", "physics_bake_regression", "physics_pose_alignment_regression",
-    "presentation_proxy_collection_restore_regression",
+    "pose_math_regression", "presentation_proxy_collection_restore_regression",
     "proxy_creation_no_overwrite_smoke", "time_driver_unit",
     "type2_chain_translation_regression", "updater_blender_smoke",
 )

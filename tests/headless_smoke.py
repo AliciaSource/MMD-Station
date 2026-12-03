@@ -1893,6 +1893,13 @@ class LayoutProbe:
     def grid_flow(self, **_kwargs):
         return LayoutProbe(self.records, self.operators, self.prop_states)
 
+    def panel(self, _idname, **_kwargs):
+        # Collapsible sections are inspected as if they were open.
+        return (
+            LayoutProbe(self.records, self.operators, self.prop_states),
+            LayoutProbe(self.records, self.operators, self.prop_states),
+        )
+
     def label(self, **_kwargs):
         return None
 
@@ -1957,6 +1964,10 @@ assert sum(
     name == "spx_mmd_interaction_group_id"
     for name, _index, _text in preview_probe.records
 ) == 3
+assert sum(
+    name == "preview_display_mode"
+    for name, _index, _text in preview_probe.records
+) == 1
 assert any(name == "preview_frequency" for name, _index, _text in preview_probe.records)
 assert any(name == "preview_substeps" for name, _index, _text in preview_probe.records)
 assert any(name == "preview_gravity" for name, _index, _text in preview_probe.records)

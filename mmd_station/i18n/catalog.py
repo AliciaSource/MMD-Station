@@ -1,6 +1,19 @@
 """Generated English catalog for the existing Chinese MMD Station msgids."""
 
 ENGLISH = {
+    "显示方式": "Display",
+    "预览结果的显示方式；切换前需停止全部物理预览": "How the preview result is displayed; stop every physics preview before switching",
+    "Blender 显示": "Blender Display",
+    "结果写回骨架，由 Blender 变形并用 Blender 材质显示；可与其它物理体系共存，帧率取决于模型在 Blender 中的求值量": "Results are written back to the armature; Blender deforms the meshes and shows them with Blender materials. Works alongside other physics systems; the frame rate depends on how heavy the model is to evaluate in Blender",
+    "极速模式": "Fast Mode",
+    "由插件在 GPU 上直接蒙皮并按 MMD 材质绘制，不经过 Blender 的骨架与网格求值；用于以高帧率核对物理是否正确": "The add-on skins and draws the model on the GPU with MMD material values, bypassing Blender's armature and mesh evaluation; for checking physics at a high frame rate",
+    "写回骨架，用 Blender 材质显示": "Written back to the armature, shown with Blender materials",
+    "插件直绘 MMD 材质，仅用于核对物理": "Drawn by the add-on with MMD materials, for checking physics only",
+    "拖骨骼或播放动作时帧率受 Blender 限制": "Dragging bones or playing an Action is still bound by Blender's own speed",
+    "解算设置": "Solver Settings",
+    "刚体工具": "Rigid Body Tools",
+    "说明": "Notes",
+    "极速模式需要至少一个由模型骨架变形的可见网格": "Fast mode needs at least one visible mesh deformed by the model armature",
     "动作包含多个槽位：请指定动画所属对象": "Multiple Action slots require an explicit animation owner",
     "MMD 材质名": "MMD Material Name",
     "MMD 材质名：全部材质或未唯一匹配": "MMD Material Name: all materials or no unique match",

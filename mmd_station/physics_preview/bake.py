@@ -778,6 +778,7 @@ class BakeJob:
                 self.settings,
                 self.work_root,
                 armature=self.work_armature,
+                fast_display=False,
             )
             self.session.suppress_redraw = self.fast_mode
             self.session.offline_bake = True

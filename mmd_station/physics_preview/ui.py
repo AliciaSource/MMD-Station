@@ -277,6 +277,23 @@ def register_settings(cls):
         ),
         default="CURRENT_PROXY",
     )
+    annotations["preview_display_mode"] = EnumProperty(
+        name="显示方式",
+        description="预览结果的显示方式；切换前需停止全部物理预览",
+        items=(
+            (
+                "BLENDER",
+                "Blender 显示",
+                "结果写回骨架，由 Blender 变形并用 Blender 材质显示；可与其它物理体系共存，帧率取决于模型在 Blender 中的求值量",
+            ),
+            (
+                "FAST",
+                "极速模式",
+                "由插件在 GPU 上直接蒙皮并按 MMD 材质绘制，不经过 Blender 的骨架与网格求值；用于以高帧率核对物理是否正确",
+            ),
+        ),
+        default="BLENDER",
+    )
     annotations["preview_solver_target"] = EnumProperty(
         name="物理 DLL",
         description="选择预览 DLL 的目标实现；切换前需停止全部物理预览",
@@ -308,88 +325,50 @@ def register_settings(cls):
     register_model_id_service()
 
 
-def draw_preview(layout, settings):
-    box = layout.box()
-    box.label(text="Rust MMD 物理预览", icon="PHYSICS")
-    box.prop(settings, "preview_scope", expand=True)
-    if settings.preview_scope == "CURRENT_PROXY":
-        box.prop(settings, "mmd_root")
-        box.prop(settings, "physics_proxy", text="当前代理")
-    else:
-        roots = preview_roots(bpy.context.scene)
-        selection_header = box.row(align=True)
-        selection_header.label(text="参与预览的 MMD 模型")
-        select_all = selection_header.operator(
-            SPX_OT_SetMMDPhysicsPreviewSelection.bl_idname,
-            text="全选",
-        )
-        select_all.selected = True
-        select_none = selection_header.operator(
-            SPX_OT_SetMMDPhysicsPreviewSelection.bl_idname,
-            text="全不选",
-        )
-        select_none.selected = False
-        renumber = selection_header.row(align=True)
-        renumber.enabled = not is_running()
-        renumber.operator(
-            SPX_OT_RenumberMMDPhysicsPreviewModels.bl_idname,
-            text="重新排序编号",
-            icon="SORT_ASC",
-        )
-        for root in roots:
-            try:
-                model_row = box.row(align=True)
-                model_id = preview_model_id(root)
-                label = f"#{model_id} {root.name}" if model_id is not None else root.name
-                model_row.prop(root, "spx_physics_preview_selected", text=iface(label))
-                model_row.prop(root, "spx_mmd_import_scale_override", text="求解尺度")
-                import_scale, world_scale, overridden = model_scale_info(root)
-                scale_kind = "自定义" if overridden else "原生"
-                model_row.label(text=iface(f"{scale_kind} {import_scale:g} / DLL ×{world_scale:g}"))
-                group_row = model_row.row(align=True)
-                group_row.enabled = not is_running(root)
-                group_row.prop(root, "spx_mmd_interaction_group_id", text="交互编号")
-            except RuntimeError:
-                model_row.label(text="无法自动识别；请选择 0.08 或 0.1", icon="ERROR")
-            except Exception:
-                error_row = box.row(align=True)
-                error_row.label(text=iface(f"{root.name} 的预览设置无效"), icon="ERROR")
-    target_row = box.row()
-    target_row.enabled = not is_running()
-    target_row.prop(settings, "preview_solver_target")
-    target = settings.preview_solver_target
-    path = library_path(target)
-    if not path.is_file():
-        box.label(text=iface(f"{target} DLL 缺失"), icon="ERROR")
-    row = box.row(align=True)
-    row.prop(settings, "preview_frequency")
-    row.prop(settings, "preview_substeps")
-    box.prop(settings, "preview_gravity")
-    box.prop(settings, "preview_update_rigids")
-    from .bake import active_progress
+_DISPLAY_HINTS = {
+    "BLENDER": ("写回骨架，用 Blender 材质显示", "MATERIAL"),
+    "FAST": ("插件直绘 MMD 材质，仅用于核对物理", "SHADING_RENDERED"),
+}
 
-    align_row = box.row()
-    align_row.enabled = not is_running() and active_progress() is None
-    align_row.operator(
-        SPX_OT_AlignMMDPhysicsToPose.bl_idname,
-        text="更新刚体 / Joint 到当前姿态",
-        icon="CONSTRAINT",
+
+def _draw_model_list(box):
+    roots = preview_roots(bpy.context.scene)
+    header = box.row(align=True)
+    header.label(text="参与预览的 MMD 模型")
+    select_all = header.operator(SPX_OT_SetMMDPhysicsPreviewSelection.bl_idname, text="全选")
+    select_all.selected = True
+    select_none = header.operator(SPX_OT_SetMMDPhysicsPreviewSelection.bl_idname, text="全不选")
+    select_none.selected = False
+    renumber = header.row(align=True)
+    renumber.enabled = not is_running()
+    renumber.operator(
+        SPX_OT_RenumberMMDPhysicsPreviewModels.bl_idname,
+        text="重新排序编号",
+        icon="SORT_ASC",
     )
-    box.label(text="按 Rest Pose 变换并保留刚体、Joint 的原始偏移", icon="INFO")
-    box.label(text="默认各模型按自己的编号独立并行；同求解尺度、同编号共享碰撞 world", icon="INFO")
-    box.label(text="强制修改求解尺度会改变 MMD 空间尺寸，并失去原尺寸 bit 级对齐", icon="INFO")
-    running = (
-        is_running(settings.mmd_root)
-        if settings.preview_scope == "CURRENT_PROXY"
-        else any(
-            is_running(root)
-            for root in preview_roots(bpy.context.scene)
-            if root.spx_physics_preview_selected
-        )
-    )
-    sessions = active_session_info()
-    box.label(text=iface(settings.preview_status), icon="PLAY" if sessions else "PAUSE")
+    for root in roots:
+        try:
+            model_row = box.row(align=True)
+            model_id = preview_model_id(root)
+            label = f"#{model_id} {root.name}" if model_id is not None else root.name
+            model_row.prop(root, "spx_physics_preview_selected", text=iface(label))
+            model_row.prop(root, "spx_mmd_import_scale_override", text="求解尺度")
+            import_scale, world_scale, overridden = model_scale_info(root)
+            scale_kind = "自定义" if overridden else "原生"
+            model_row.label(text=iface(f"{scale_kind} {import_scale:g} / DLL ×{world_scale:g}"))
+            group_row = model_row.row(align=True)
+            group_row.enabled = not is_running(root)
+            group_row.prop(root, "spx_mmd_interaction_group_id", text="交互编号")
+        except RuntimeError:
+            model_row.label(text="无法自动识别；请选择 0.08 或 0.1", icon="ERROR")
+        except Exception:
+            error_row = box.row(align=True)
+            error_row.label(text=iface(f"{root.name} 的预览设置无效"), icon="ERROR")
+
+
+def _draw_transport(box, settings, running):
     row = box.row(align=True)
+    row.scale_y = 1.3
     start = row.row(align=True)
     if settings.preview_scope == "MODEL":
         selected_roots = tuple(
@@ -417,51 +396,128 @@ def draw_preview(layout, settings):
             text="重置全部",
             icon="FILE_REFRESH",
         )
-    else:
-        start.enabled = not running
-        start.operator(
-            SPX_OT_StartMMDPhysicsPreview.bl_idname,
-            text="启动当前代理",
-            icon="PLAY",
+        return
+    start.enabled = not running
+    start.operator(
+        SPX_OT_StartMMDPhysicsPreview.bl_idname,
+        text="启动当前代理",
+        icon="PLAY",
+    )
+    stop = row.row(align=True)
+    stop.enabled = running
+    stop.operator(
+        SPX_OT_StopMMDPhysicsPreview.bl_idname,
+        text="停止当前模型",
+        icon="PAUSE",
+    )
+    reset = row.row(align=True)
+    reset.enabled = running
+    reset.operator(SPX_OT_ResetMMDPhysicsPreview.bl_idname, icon="FILE_REFRESH")
+
+
+def _draw_sessions(box, sessions):
+    active_box = box.box()
+    active_box.label(text="正在预览的模型", icon="OUTLINER_OB_ARMATURE")
+    for root_name, import_scale, world_scale, interaction_group, solver_target in sessions:
+        session_row = active_box.row(align=True)
+        session_row.label(
+            text=(
+                iface(f"{root_name}  导入 {import_scale:g} / DLL ×{world_scale:g}"
+                + f" / {solver_target} / 交互编号 #{interaction_group}")
+            )
         )
-        stop = row.row(align=True)
-        stop.enabled = running
-        stop.operator(
+        reset_operator = session_row.operator(
+            SPX_OT_ResetMMDPhysicsPreview.bl_idname,
+            text="",
+            icon="FILE_REFRESH",
+        )
+        reset_operator.root_name = root_name
+        operator = session_row.operator(
             SPX_OT_StopMMDPhysicsPreview.bl_idname,
-            text="停止当前模型",
-            icon="PAUSE",
+            text="",
+            icon="X",
         )
-        reset = row.row(align=True)
-        reset.enabled = running
-        reset.operator(SPX_OT_ResetMMDPhysicsPreview.bl_idname, icon="FILE_REFRESH")
+        operator.root_name = root_name
+
+
+def draw_preview(layout, settings):
+    from .bake import active_progress, draw_bake
+
+    sessions = active_session_info()
+    running_any = is_running()
+    running = (
+        is_running(settings.mmd_root)
+        if settings.preview_scope == "CURRENT_PROXY"
+        else any(
+            is_running(root)
+            for root in preview_roots(bpy.context.scene)
+            if root.spx_physics_preview_selected
+        )
+    )
+    box = layout.box()
+    title = box.row(align=True)
+    title.label(text="Rust MMD 物理预览", icon="PHYSICS")
+    title.label(text=iface(settings.preview_status), icon="PLAY" if sessions else "PAUSE")
+
+    box.prop(settings, "preview_scope", expand=True)
+    if settings.preview_scope == "CURRENT_PROXY":
+        box.prop(settings, "mmd_root")
+        box.prop(settings, "physics_proxy", text="当前代理")
+    else:
+        _draw_model_list(box)
+
+    display = box.column(align=True)
+    mode_row = display.row(align=True)
+    mode_row.enabled = not running_any
+    mode_row.prop(settings, "preview_display_mode", expand=True)
+    hint, icon = _DISPLAY_HINTS[settings.preview_display_mode]
+    display.label(text=iface(hint), icon=icon)
+    if settings.preview_display_mode == "FAST":
+        display.label(text="拖骨骼或播放动作时帧率受 Blender 限制", icon="INFO")
+    _draw_transport(box, settings, running)
     if sessions:
-        active_box = box.box()
-        header = active_box.row(align=True)
-        header.label(text="正在预览的模型", icon="OUTLINER_OB_ARMATURE")
-        for root_name, import_scale, world_scale, interaction_group, solver_target in sessions:
-            session_row = active_box.row(align=True)
-            session_row.label(
-                text=(
-                    iface(f"{root_name}  导入 {import_scale:g} / DLL ×{world_scale:g}"
-                    + f" / {solver_target} / 交互编号 #{interaction_group}")
-                )
+        _draw_sessions(box, sessions)
+
+    header, body = box.panel("mmd_station_physics_solver", default_closed=True)
+    header.label(text="解算设置", icon="PREFERENCES")
+    if body is not None:
+        target_row = body.row()
+        target_row.enabled = not running_any
+        target_row.prop(settings, "preview_solver_target")
+        if not library_path(settings.preview_solver_target).is_file():
+            body.label(
+                text=iface(f"{settings.preview_solver_target} DLL 缺失"),
+                icon="ERROR",
             )
-            reset_operator = session_row.operator(
-                SPX_OT_ResetMMDPhysicsPreview.bl_idname,
-                text="",
-                icon="FILE_REFRESH",
-            )
-            reset_operator.root_name = root_name
-            operator = session_row.operator(
-                SPX_OT_StopMMDPhysicsPreview.bl_idname,
-                text="",
-                icon="X",
-            )
-            operator.root_name = root_name
-    box.label(text="清空全部姿态或发生异常时恢复启动快照并继续运行", icon="INFO")
-    box.label(text="启动快照包含全部骨骼、刚体和 Joint", icon="INFO")
-    box.label(text="不创建 Blender Rigid Body World", icon="INFO")
-    from .bake import draw_bake
+        row = body.row(align=True)
+        row.prop(settings, "preview_frequency")
+        row.prop(settings, "preview_substeps")
+        body.prop(settings, "preview_gravity")
+        rigid_row = body.row()
+        rigid_row.enabled = settings.preview_display_mode != "FAST"
+        rigid_row.prop(settings, "preview_update_rigids")
+
+    header, body = box.panel("mmd_station_physics_tools", default_closed=True)
+    header.label(text="刚体工具", icon="CONSTRAINT")
+    if body is not None:
+        align_row = body.row()
+        align_row.enabled = not running_any and active_progress() is None
+        align_row.operator(
+            SPX_OT_AlignMMDPhysicsToPose.bl_idname,
+            text="更新刚体 / Joint 到当前姿态",
+            icon="CONSTRAINT",
+        )
+        body.label(text="按 Rest Pose 变换并保留刚体、Joint 的原始偏移", icon="INFO")
+
+    header, body = box.panel("mmd_station_physics_notes", default_closed=True)
+    header.label(text="说明", icon="INFO")
+    if body is not None:
+        notes = body.column(align=True)
+        notes.label(text="默认各模型按自己的编号独立并行；同求解尺度、同编号共享碰撞 world")
+        notes.label(text="强制修改求解尺度会改变 MMD 空间尺寸，并失去原尺寸 bit 级对齐")
+        notes.label(text="清空全部姿态或发生异常时恢复启动快照并继续运行")
+        notes.label(text="启动快照包含全部骨骼、刚体和 Joint")
+        notes.label(text="不创建 Blender Rigid Body World")
 
     draw_bake(layout, settings)
 

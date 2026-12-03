@@ -1,10 +1,37 @@
+from collections.abc import Mapping
+
+import numpy as np
+
+from . import pose_math
+
+
+class PoseView(Mapping):
+    """Read-only name -> Matrix view of selected rows of a pose buffer."""
+
+    def __init__(self, layout, matrices, members):
+        self._layout = layout
+        self._matrices = matrices
+        self._names = tuple(layout.names[index] for index in np.flatnonzero(members))
+
+    def __getitem__(self, name):
+        if name not in self._layout.index or name not in self._names:
+            raise KeyError(name)
+        return pose_math.to_blender_matrix(self._matrices[self._layout.index[name]])
+
+    def __iter__(self):
+        return iter(self._names)
+
+    def __len__(self):
+        return len(self._names)
+
+
 class PoseInputAdapter:
     def __init__(self, session):
         self.session = session
         self.native_input_active = False
         self.cached_animation_pose = None
         self.cached_bone_targets = ()
-        self.cached_input_basis = {}
+        self.cached_input_basis = None
         self.cached_root_matrix = None
         self.cached_armature_matrix = None
         self.cached_object_basis = {}
@@ -23,6 +50,7 @@ class PoseInputAdapter:
 
     def refresh_bindings(self):
         session = self.session
+        layout = session.pose_layout
         self.pose_bone_count = len(session.armature.pose.bones)
         watched_objects = {}
         for obj in (session.root, session.armature):
@@ -65,9 +93,7 @@ class PoseInputAdapter:
         self.watched_pose_bones = tuple(watched_pose_bones.values())
         reconstructed_names = set()
         driver_names = (
-            set()
-            if session.output_armature is not session.armature
-            else set(session.driver_pose_bones)
+            set(session.driver_pose_bones) if session.canonical_output else set()
         )
         for pose_bone in self.ordered_input_pose_bones:
             if (
@@ -83,6 +109,22 @@ class PoseInputAdapter:
             and pose_bone.name in self.reconstructed_input_names
             for index, pose_bone in enumerate(session.rigid_pose_bones)
         )
+        self._reconstruct_levels = layout.levels(
+            self._mask(layout, self.reconstructed_input_names)
+        )
+        watched = self._mask(layout, watched_pose_bones)
+        drivers = np.zeros(layout.count, dtype=bool)
+        if session.canonical_output:
+            drivers[session.driver_indices] = True
+        self._watched_input_indices = np.flatnonzero(watched & ~drivers)
+        self._watched_driver_slots = np.flatnonzero(watched[session.driver_indices])
+
+    @staticmethod
+    def _mask(layout, names):
+        mask = np.zeros(layout.count, dtype=bool)
+        indices = [layout.index[name] for name in names if name in layout.index]
+        mask[indices] = True
+        return mask
 
     @property
     def fast_external_input_safe(self):
@@ -102,7 +144,7 @@ class PoseInputAdapter:
     def invalidate(self):
         self.cached_animation_pose = None
         self.cached_bone_targets = ()
-        self.cached_input_basis = {}
+        self.cached_input_basis = None
         self.cached_root_matrix = None
         self.cached_armature_matrix = None
         self.cached_object_basis = {}
@@ -128,31 +170,26 @@ class PoseInputAdapter:
             or self.pose_bone_count != len(session.armature.pose.bones)
         ):
             return True, False
-        changed = False
+        basis = pose_math.read_basis_raw(session.armature.pose.bones)
         driver_changed = False
-        for pose_bone in self.watched_pose_bones:
-            if (
-                session.output_armature is session.armature
-                and pose_bone.name in session.driver_pose_bones
-            ):
-                expected = session.last_output_basis.get(pose_bone.name)
-                if expected is None or pose_bone.matrix_basis != expected:
-                    changed = True
-                    driver_changed = True
-            else:
-                expected = self.cached_input_basis.get(pose_bone.name)
-                if expected is None or pose_bone.matrix_basis != expected:
-                    changed = True
+        if len(self._watched_driver_slots):
+            expected = session.last_output_basis
+            slots = self._watched_driver_slots
+            driver_changed = bool(
+                expected is None
+                or (basis[session.driver_indices[slots]] != expected[slots]).any()
+            )
+        changed = driver_changed or bool(
+            (
+                basis[self._watched_input_indices]
+                != self.cached_input_basis[self._watched_input_indices]
+            ).any()
+        )
         return changed, driver_changed
 
     def _remember_input_state(self):
         session = self.session
-        self.cached_input_basis = {
-            pose_bone.name: pose_bone.matrix_basis.copy()
-            for pose_bone in self.watched_pose_bones
-            if session.output_armature is not session.armature
-            or pose_bone.name not in session.driver_pose_bones
-        }
+        self.cached_input_basis = pose_math.read_basis_raw(session.armature.pose.bones)
         self.cached_root_matrix = session.root.matrix_world.copy()
         self.cached_armature_matrix = session.armature.matrix_world.copy()
         self.cached_object_basis = {
@@ -171,9 +208,7 @@ class PoseInputAdapter:
         targets,
         force_presentation=True,
     ):
-        self.cached_animation_pose = {
-            name: matrix.copy() for name, matrix in animation_pose.items()
-        }
+        self.cached_animation_pose = animation_pose.copy()
         self.cached_bone_targets = tuple(targets)
         self._remember_input_state()
         if force_presentation:
@@ -181,43 +216,31 @@ class PoseInputAdapter:
 
     def reuse_prepared_input(self):
         session = self.session
-        session.pending_animation_pose = self.cached_animation_pose
+        session.pending_animation = self.cached_animation_pose
         for index, target in self.cached_bone_targets:
             session.solver.set_bone_target(session.body_offset + index, target)
         self.cache_hits += 1
 
     def capture_evaluated_input(self):
+        """Take the pose Blender already evaluated; physics bones and what hangs
+        below them are rebuilt from their authored basis, without evaluating."""
         session = self.session
-        canonical_pose = {}
-        for pose_bone in self.ordered_input_pose_bones:
-            if pose_bone.name not in self.reconstructed_input_names:
-                canonical_pose[pose_bone.name] = pose_bone.matrix.copy()
-                continue
-            basis = session.saved_basis.get(pose_bone.name, pose_bone.matrix_basis)
-            parent = pose_bone.parent
-            if parent is None:
-                canonical_pose[pose_bone.name] = pose_bone.bone.convert_local_to_pose(
-                    basis,
-                    pose_bone.bone.matrix_local,
-                )
-            else:
-                canonical_pose[pose_bone.name] = pose_bone.bone.convert_local_to_pose(
-                    basis,
-                    pose_bone.bone.matrix_local,
-                    parent_matrix=canonical_pose[parent.name],
-                    parent_matrix_local=parent.bone.matrix_local,
-                )
-        animation_pose = {
-            pose_bone.name: canonical_pose[pose_bone.name]
-            for pose_bone in session.ordered_pose_bones
-        }
-        targets = session._submit_pose_targets(canonical_pose)
-        self.cache_prepared_input(
-            animation_pose,
-            targets,
-            force_presentation=False,
-        )
-        session.pending_animation_pose = self.cached_animation_pose
+        pose_bones = session.armature.pose.bones
+        pose = pose_math.read_pose_matrices(pose_bones)
+        if self._reconstruct_levels:
+            basis = pose_math.read_basis_matrices(pose_bones)
+            if session.canonical_output:
+                basis[session.driver_indices] = session.saved_driver_basis
+            pose_math.reconstruct_authored(
+                session.pose_layout,
+                pose,
+                basis,
+                self._reconstruct_levels,
+                pose_bones,
+            )
+        targets = session._submit_pose_targets(pose)
+        self.cache_prepared_input(pose, targets, force_presentation=False)
+        session.pending_animation = self.cached_animation_pose
         self.fast_captures += 1
 
     def synchronous_output_due(self, interactive, optimized):

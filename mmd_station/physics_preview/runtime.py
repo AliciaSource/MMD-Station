@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import bpy
+import numpy as np
 from bpy.app.handlers import persistent
 from mathutils import Matrix, Quaternion, Vector
 
@@ -26,7 +27,8 @@ from .ffi import (
     pmx_euler_to_blender_quaternion,
     transform_to_components,
 )
-from .pose_pipeline import PoseInputAdapter
+from . import pose_math
+from .pose_pipeline import PoseInputAdapter, PoseView
 from .presentation_proxy import PhysicsPresentationProxy
 from .time_driver import PreviewDeadlineScheduler, PreviewTimeDriver
 
@@ -392,6 +394,22 @@ def _bone_depth(pose_bone):
         depth += 1
         parent = parent.parent
     return depth
+
+
+def _transform_rows(values):
+    """Solver transforms as rows of px, py, pz, qx, qy, qz, qw."""
+    if isinstance(values, ctypes.Array):
+        return np.frombuffer(values, dtype=np.float32).reshape(-1, 7)
+    return np.array(
+        [
+            (
+                value.position.x, value.position.y, value.position.z,
+                value.rotation.x, value.rotation.y, value.rotation.z, value.rotation.w,
+            )
+            for value in values
+        ],
+        dtype=np.float32,
+    ).reshape(-1, 7)
 
 
 def _resolve_hierarchical_bone_targets(
@@ -849,13 +867,19 @@ def _joint_desc(obj, body_indices, import_scale=1.0, library=None):
 
 
 class PreviewSession:
-    def __init__(self, scene, settings, root, armature=None):
+    def __init__(self, scene, settings, root, armature=None, fast_display=None):
         self.scene = scene
         self.settings = settings
         self.root = root
         self.root_name = root.name
         self.preview_scope = settings.preview_scope
         self.solver_target = settings.preview_solver_target
+        self.fast_display = (
+            getattr(settings, "preview_display_mode", "BLENDER") == "FAST"
+            if fast_display is None
+            else bool(fast_display)
+        )
+        self.fast_presenter = None
         self.library = default_library(self.solver_target)
         self.import_scale = _model_import_scale(root)
         self.world_scale = 1.0 / self.import_scale
@@ -870,6 +894,15 @@ class PreviewSession:
             pose_bone.name: pose_bone.matrix_basis.copy()
             for pose_bone in self.armature.pose.bones
         }
+        self._saved_channels = tuple(
+            np.empty(len(self.armature.pose.bones) * width, dtype=np.float32)
+            for width in (3, 4, 3)
+        )
+        for name, buffer in zip(
+            ("location", "rotation_quaternion", "scale"),
+            self._saved_channels,
+        ):
+            self.armature.pose.bones.foreach_get(name, buffer)
         all_rigids = _rigid_objects(root)
         all_joints = _joint_objects(root)
         self.saved_rigid_matrices = {
@@ -995,8 +1028,9 @@ class PreviewSession:
                 self.bone_drivers[bone_name] = index
         self.presentation_proxy = None
         self.output_armature = self.armature
+        self.pending_animation = None
         self._refresh_hotpath_bindings()
-        self.last_output_basis = self._capture_driver_basis()
+        self.last_output_basis = self._capture_driver_rows()
         self.last_frame = (self.scene.frame_current, self.scene.frame_subframe)
         self.auto_reset_count = 0
         self.consecutive_tick_failures = 0
@@ -1011,8 +1045,30 @@ class PreviewSession:
         self.pending_type_zero_displays = ()
         self.pose_input = PoseInputAdapter(self)
 
+    @property
+    def canonical_output(self):
+        """Whether solver results are written into the model armature."""
+        return not self.fast_display and self.output_armature is self.armature
+
+    def enable_fast_presenter(self):
+        from ..mmd_material_order import ordered_materials
+        from .fast_presenter import FastPresenter, presentable_meshes
+
+        if self.fast_presenter is not None:
+            self.fast_presenter.close()
+            self.fast_presenter = None
+        meshes = presentable_meshes(self.root, self.armature, bpy.context.view_layer)
+        if not meshes:
+            raise RuntimeError("极速模式需要至少一个由模型骨架变形的可见网格")
+        self.fast_presenter = FastPresenter(self, meshes, ordered_materials(self.root))
+        self._fast_tick = 0
+
     def enable_presentation_proxy(self):
-        if self.preview_scope != "MODEL" or self.presentation_proxy is not None:
+        if (
+            self.fast_display
+            or self.preview_scope != "MODEL"
+            or self.presentation_proxy is not None
+        ):
             return False
         proxy = PhysicsPresentationProxy(
             self.scene,
@@ -1024,7 +1080,7 @@ class PreviewSession:
         self.presentation_proxy = proxy
         self.output_armature = proxy.armature
         self._refresh_hotpath_bindings()
-        self.last_output_basis = self._capture_driver_basis()
+        self.last_output_basis = self._capture_driver_rows()
         self.pose_input.invalidate()
         return True
 
@@ -1065,8 +1121,66 @@ class PreviewSession:
         self.ordered_pose_bones = tuple(
             sorted(required_pose_bones.values(), key=_bone_depth)
         )
+        layout = pose_math.PoseLayout(self.armature)
+        self.pose_layout = layout
+        drivers = tuple(
+            (name, index)
+            for name, index in self.bone_drivers.items()
+            if name in layout.index
+        )
+        self.driver_names = tuple(name for name, _index in drivers)
+        self.driver_rigid_slots = np.array(
+            [index for _name, index in drivers],
+            dtype=np.int64,
+        )
+        self.driver_indices = layout.indices(self.driver_names)
+        self._resolver = pose_math.PhysicsResolve(
+            layout,
+            self.driver_indices,
+            [self.rigid_modes[index] for _name, index in drivers],
+        )
+        self._writer = pose_math.BulkPoseWriter(layout, self.driver_indices)
+        self._fast_resolver = (
+            pose_math.PhysicsResolve(
+                layout,
+                self.driver_indices,
+                [self.rigid_modes[index] for _name, index in drivers],
+                members=layout.descendants(self.driver_indices),
+            )
+            if self.fast_display
+            else None
+        )
+        self.saved_driver_basis = np.array(
+            [pose_math.from_blender_matrix(self.saved_basis[name]) for name in self.driver_names],
+            dtype=np.float64,
+        ).reshape(-1, 4, 4)
+        self._target_slots = tuple(
+            index
+            for index, pose_bone in enumerate(self.rigid_pose_bones)
+            if pose_bone is not None and index in self.bone_offsets
+        )
+        self._target_bone_indices = layout.indices(
+            self.rigid_pose_bones[index].name for index in self._target_slots
+        )
+        self._target_keys = None
+        self._target_world = None
+        self._target_cache = [None] * len(self._target_slots)
         if hasattr(self, "pose_input"):
             self.pose_input.refresh_bindings()
+
+    @property
+    def pending_animation_pose(self):
+        if self.pending_animation is None:
+            return None
+        return PoseView(self.pose_layout, self.pending_animation, self._resolver.members)
+
+    def _capture_driver_rows(self):
+        """Exact basis rows of the driver bones, for change detection."""
+        if not len(self.driver_indices):
+            return None
+        return pose_math.read_basis_raw(self.output_armature.pose.bones)[
+            self.driver_indices
+        ]
 
     def _capture_driver_basis(self):
         return {
@@ -1074,6 +1188,20 @@ class PreviewSession:
             for name, pose_bone in self.output_driver_pose_bones.items()
             if pose_bone is not None
         }
+
+    def _restore_driver_basis(self):
+        channels = self._saved_channels
+        if len(channels[0]) == self.pose_layout.count * 3:
+            self._writer.restore_channels(
+                self.armature,
+                channels,
+                lambda index: self.saved_basis[self.pose_layout.names[index]],
+            )
+            return
+        for name, matrix_basis in self.saved_basis.items():
+            pose_bone = self.driver_pose_bones.get(name)
+            if pose_bone is not None:
+                pose_bone.matrix_basis = matrix_basis
 
     def _optimized_input_enabled(self):
         return (
@@ -1089,23 +1217,29 @@ class PreviewSession:
         )
 
     def _submit_pose_targets(self, pose_matrices=None):
-        targets = []
-        for index, pose_bone in enumerate(self.rigid_pose_bones):
-            if pose_bone is None or index not in self.bone_offsets:
-                continue
-            bone_pose = (
-                pose_matrices[pose_bone.name]
-                if pose_matrices is not None
-                else pose_bone.matrix
-            )
-            target = _pmx_native_matrix_transform(
-                self.armature.matrix_world @ bone_pose,
+        if pose_matrices is None:
+            pose_matrices = pose_math.read_pose_matrices(self.armature.pose.bones)
+        rows = pose_matrices[self._target_bone_indices]
+        keys = rows.astype(np.float32).reshape(len(rows), 16)
+        armature_world = self.armature.matrix_world.copy()
+        if self._target_keys is None or self._target_world != armature_world:
+            stale = range(len(rows))
+        else:
+            stale = np.flatnonzero((keys != self._target_keys).any(axis=1))
+        # The conversion goes through the solver library, so only bones that
+        # really moved are converted again.
+        for slot in stale:
+            self._target_cache[slot] = _pmx_native_matrix_transform(
+                armature_world @ pose_math.to_blender_matrix(rows[slot]),
                 self.import_scale,
                 library=self.library,
             )
+        self._target_keys = keys
+        self._target_world = armature_world
+        targets = tuple(zip(self._target_slots, self._target_cache))
+        for index, target in targets:
             self.solver.set_bone_target(self.body_offset + index, target)
-            targets.append((index, Transform.from_buffer_copy(target)))
-        return tuple(targets)
+        return targets
 
     def _rebind_blender_data(self, force=False):
         if not force:
@@ -1113,6 +1247,7 @@ class PreviewSession:
                 if (
                     self.root.name == self.root_name
                     and self.armature.name == self.armature_name
+                    and len(self.armature.pose.bones) == self.pose_layout.count
                 ):
                     return False
             except (AttributeError, ReferenceError):
@@ -1135,6 +1270,7 @@ class PreviewSession:
             or len(self.joints) != len(joints)
             or any(old is not current for old, current in zip(self.rigids, rigids))
             or any(old is not current for old, current in zip(self.joints, joints))
+            or len(armature.pose.bones) != self.pose_layout.count
         )
         self.scene = scene
         self.settings = scene.surface_proxy_creator
@@ -1203,26 +1339,22 @@ class PreviewSession:
             _apply_source_joint_values(self.joint_descs, source_joint_items)
 
     def _broad_pose_reset_detected(self):
-        if self.offline_bake or self.output_armature is not self.armature:
+        if self.offline_bake or not self.canonical_output:
             return False
-        driver_names = self.driver_pose_bones
+        driver_count = len(self.driver_indices)
         current_frame = (self.scene.frame_current, self.scene.frame_subframe)
         if (
             current_frame != self.last_frame
-            or not driver_names
-            or not self.last_output_basis
+            or not driver_count
+            or self.last_output_basis is None
         ):
             return False
-        changed = sum(
-            _matrix_changed(
-                pose_bone.matrix_basis,
-                self.last_output_basis[name],
-            )
-            for name, pose_bone in driver_names.items()
-            if pose_bone is not None and name in self.last_output_basis
+        current = self._capture_driver_rows()
+        changed = int(
+            (np.abs(current - self.last_output_basis) > 1.0e-5).any(axis=1).sum()
         )
-        required = max(2, math.ceil(len(driver_names) * 0.2))
-        if len(driver_names) == 1:
+        required = max(2, math.ceil(driver_count * 0.2))
+        if driver_count == 1:
             required = 1
         return changed >= required
 
@@ -1278,48 +1410,43 @@ class PreviewSession:
                 f"运行中：已自动重置物理 {self.auto_reset_count} 次"
             )
         optimized_input = self._optimized_input_enabled()
+        interactive = bool(getattr(self, "_interactive_timer_tick", False))
         if self.presentation_proxy is not None:
             self.presentation_proxy.sync_from_canonical(self.armature)
         if not optimized_input:
             self.pose_input.invalidate()
         else:
-            raw_changed, driver_changed = self.pose_input.raw_input_changes()
-            if (
-                self.pose_input.cached_animation_pose is not None
-                and not raw_changed
-                and not self.pose_input.external_input_evaluated
-            ):
+            raw_changed, _driver_changed = self.pose_input.raw_input_changes()
+            cached = self.pose_input.cached_animation_pose is not None
+            evaluated = self.pose_input.external_input_evaluated
+            if cached and not raw_changed and not evaluated:
                 self.pose_input.reuse_prepared_input()
                 return
-            if (
-                self.pose_input.cached_animation_pose is not None
-                and self.pose_input.external_input_evaluated
-                and self.pose_input.fast_external_input_safe
-                and not driver_changed
-            ):
-                self.pose_input.capture_evaluated_input()
-                if self.presentation_proxy is not None:
-                    self.presentation_proxy.sync_from_canonical(self.armature)
-                return
-        if self.output_armature is self.armature:
-            for name, matrix_basis in self.saved_basis.items():
-                pose_bone = self.driver_pose_bones.get(name)
-                if pose_bone is not None:
-                    pose_bone.matrix_basis = matrix_basis
+            if cached and self.pose_input.fast_external_input_safe:
+                if evaluated or not raw_changed:
+                    self.pose_input.capture_evaluated_input()
+                    if self.presentation_proxy is not None:
+                        self.presentation_proxy.sync_from_canonical(self.armature)
+                    return
+                if interactive:
+                    # Blender has not evaluated the edit yet. Its own redraw will;
+                    # the next tick picks the pose up without forcing an evaluation.
+                    self.pose_input.reuse_prepared_input()
+                    _tag_view3d_redraw()
+                    return
+        if self.canonical_output:
+            self._restore_driver_basis()
         _update_view_layer()
         if self.presentation_proxy is not None:
             self.presentation_proxy.sync_from_canonical(self.armature)
         self.pose_input.input_evaluation_count += 1
-        animation_pose = {
-            pose_bone.name: pose_bone.matrix.copy()
-            for pose_bone in self.ordered_pose_bones
-        }
-        targets = self._submit_pose_targets()
+        animation_pose = pose_math.read_pose_matrices(self.armature.pose.bones)
+        targets = self._submit_pose_targets(animation_pose)
         if optimized_input:
             self.pose_input.cache_prepared_input(animation_pose, targets)
-            self.pending_animation_pose = self.pose_input.cached_animation_pose
+            self.pending_animation = self.pose_input.cached_animation_pose
         else:
-            self.pending_animation_pose = animation_pose
+            self.pending_animation = animation_pose
             self.pose_input.external_input_evaluated = False
 
     def prepare_step(self):
@@ -1337,77 +1464,43 @@ class PreviewSession:
         update_debug=None,
         evaluate_output=True,
     ):
-        animation_pose = self.pending_animation_pose
+        animation = self.pending_animation
         if transforms is None:
             transforms = self.solver.transforms()
             bone_transforms = self.solver.bone_transforms()
             joint_states = self.solver.joint_states()
-        transforms = transforms[self.body_offset:self.body_offset + len(self.rigids)]
-        bone_transforms = bone_transforms[
-            self.body_offset:self.body_offset + len(self.rigids)
-        ]
+        body_slice = slice(self.body_offset, self.body_offset + len(self.rigids))
         joint_states = joint_states[
             self.joint_offset:self.joint_offset + len(self.joints)
         ]
         output_armature = self.output_armature
-        armature_inverse = output_armature.matrix_world.inverted_safe()
-        bone_targets = {}
         type_zero_displays = []
         self.pending_type_zero_displays = ()
         if update_debug is None:
             update_debug = present_output
-        update_debug = bool(update_debug and self.settings.preview_update_rigids)
-        for index, transform in enumerate(transforms):
-            rigid = self.rigids[index]
-            rigid_mode = self.rigid_modes[index]
-            rigid_world = None
-            if update_debug:
-                position, rotation = transform_to_components(transform)
-                rigid_world = Matrix.LocRotScale(
-                    Vector(position) * self.import_scale,
-                    Quaternion(rotation),
-                    Vector((1.0, 1.0, 1.0)),
-                )
-            if rigid_mode == 0 or index not in self.bone_offsets:
-                if update_debug:
-                    if (
-                        present_output
-                        and rigid_mode == 0
-                        and index in self.bone_offsets
-                    ):
-                        pose_bone = self.rigid_pose_bones[index]
-                        if pose_bone is not None:
-                            type_zero_displays.append((index, rigid, pose_bone))
-                            continue
-                    rigid.matrix_world = Matrix.LocRotScale(
-                        rigid_world.translation,
-                        rigid_world.to_quaternion(),
-                        self.rigid_debug_scales[index],
-                    )
-                continue
-            pose_bone = self.rigid_pose_bones[index]
-            if pose_bone is None:
-                continue
-            bone_position, bone_rotation = transform_to_components(bone_transforms[index])
-            bone_world = Matrix.LocRotScale(
-                Vector(bone_position) * self.import_scale,
-                Quaternion(bone_rotation),
-                Vector((1.0, 1.0, 1.0)),
-            )
-            if update_debug:
+        update_debug = bool(
+            update_debug
+            and self.settings.preview_update_rigids
+            and not self.fast_display
+        )
+        if update_debug:
+            body_rows = _transform_rows(transforms)[body_slice]
+            for index, rigid in enumerate(self.rigids):
+                if self.rigid_modes[index] == 0 and index in self.bone_offsets:
+                    pose_bone = self.rigid_pose_bones[index]
+                    if present_output and pose_bone is not None:
+                        type_zero_displays.append((index, rigid, pose_bone))
+                        continue
+                elif index in self.bone_offsets and self.rigid_pose_bones[index] is None:
+                    continue
+                row = body_rows[index]
                 rigid.matrix_world = Matrix.LocRotScale(
-                    rigid_world.translation,
-                    rigid_world.to_quaternion(),
+                    Vector(row[:3].tolist()) * self.import_scale,
+                    Quaternion(
+                        (float(row[6]), float(row[3]), float(row[4]), float(row[5]))
+                    ).normalized(),
                     self.rigid_debug_scales[index],
                 )
-            if self.bone_drivers.get(pose_bone.name) != index:
-                continue
-            bone_targets[pose_bone.name] = (
-                self.driver_depths[pose_bone.name],
-                rigid_mode,
-                bone_world,
-            )
-        if update_debug:
             for joint, state, scale in zip(
                 self.joints,
                 joint_states,
@@ -1424,39 +1517,30 @@ class PreviewSession:
                     Quaternion(rotation_a),
                     scale,
                 )
-        physics_targets = {
-            name: (value[1], armature_inverse @ value[2])
-            for name, value in bone_targets.items()
-        }
-        pose_targets = _resolve_hierarchical_bone_targets(
-            output_armature,
-            animation_pose,
-            physics_targets,
-            ordered_bones=self.ordered_pose_bones,
-        )
-        for bone_name, (_depth, _mode, _bone_world) in sorted(
-            bone_targets.items(),
-            key=lambda item: item[1][0],
-        ):
-            pose_bone = output_armature.pose.bones.get(bone_name)
-            if pose_bone is None:
-                continue
-            parent = pose_bone.parent
-            if parent is None:
-                pose_bone.matrix_basis = pose_bone.bone.convert_local_to_pose(
-                    pose_targets[bone_name],
-                    pose_bone.bone.matrix_local,
-                    invert=True,
+        if len(self.driver_indices):
+            rows = _transform_rows(bone_transforms)[body_slice][
+                self.driver_rigid_slots
+            ].astype(np.float64)
+            physics = np.zeros((len(rows), 4, 4), dtype=np.float64)
+            physics[:, :3, :3] = pose_math.quaternions_to_matrices(rows[:, 3:7])
+            physics[:, :3, 3] = rows[:, :3] * self.import_scale
+            physics[:, 3, 3] = 1.0
+            physics = (
+                pose_math.from_blender_matrix(
+                    output_armature.matrix_world.inverted_safe()
                 )
-                continue
-            parent_matrix = pose_targets[parent.name]
-            pose_bone.matrix_basis = pose_bone.bone.convert_local_to_pose(
-                pose_targets[bone_name],
-                pose_bone.bone.matrix_local,
-                parent_matrix=parent_matrix,
-                parent_matrix_local=parent.bone.matrix_local,
-                invert=True,
+                @ physics
             )
+            if self.fast_display:
+                self._present_fast(self._fast_resolver.resolve(animation, physics))
+            else:
+                resolved = self._resolver.resolve(animation, physics)
+                self._writer.write_basis(
+                    output_armature,
+                    self._resolver.driver_basis(resolved, output_armature.pose.bones),
+                )
+        elif self.fast_display:
+            self._present_fast(animation)
         if present_output and evaluate_output:
             _update_view_layer()
             self._apply_type_zero_displays(type_zero_displays)
@@ -1465,11 +1549,22 @@ class PreviewSession:
         self.pose_input.mark_output(present_output, debugged=update_debug)
         if not present_output and not getattr(self, "suppress_redraw", False):
             _tag_view3d_redraw()
-        self.last_output_basis = self._capture_driver_basis()
+        self.last_output_basis = self._capture_driver_rows()
         self.last_frame = (self.scene.frame_current, self.scene.frame_subframe)
         if self.solver_target == "MMD":
             self.mmd_step_count += 1
-        self.pending_animation_pose = None
+        self.pending_animation = None
+
+    def _present_fast(self, pose):
+        presenter = self.fast_presenter
+        if presenter is None:
+            return
+        self._fast_tick += 1
+        if self._fast_tick % 12 == 0:
+            presenter.refresh_positions()
+        presenter.submit(pose)
+        if not getattr(self, "suppress_redraw", False):
+            _tag_view3d_redraw()
 
     def _apply_type_zero_displays(self, displays=None):
         if displays is None:
@@ -1526,6 +1621,9 @@ class PreviewSession:
         if self.closed:
             return
         self.closed = True
+        if self.fast_presenter is not None:
+            self.fast_presenter.close()
+            self.fast_presenter = None
         if self.presentation_proxy is not None:
             self.presentation_proxy.close()
             self.presentation_proxy = None
@@ -1594,7 +1692,7 @@ class PreviewWorld:
         self.solver = solver
         for session in self.sessions:
             session.solver = solver
-            session.last_output_basis = session._capture_driver_basis()
+            session.last_output_basis = session._capture_driver_rows()
             session.last_frame = (
                 session.scene.frame_current,
                 session.scene.frame_subframe,
@@ -1879,6 +1977,12 @@ def _start_preview(context, root):
     settings = context.scene.surface_proxy_creator
     stop_preview(root=root, restore=True)
     session = PreviewSession(context.scene, settings, root)
+    if session.fast_display:
+        try:
+            session.enable_fast_presenter()
+        except Exception:
+            session.close(restore=True)
+            raise
     try:
         session.enable_presentation_proxy()
     except RuntimeError as error:
