@@ -9,11 +9,11 @@
 - 该 revision 由 MMD 的 `STATIC_PLANE_PROXYTYPE == 26` 直接确认；下一提交
   `f65e829ca08c0856d1923e7008e2663486949493` 新增两个 2D shape type，使其变为 28，
   因而此前使用的后期 Bullet 2.75 source tree 并不匹配 MMD。
-- `btDefaultCollisionConfiguration`、`btDiscreteDynamicsWorld`、`btDbvtBroadphase`、
+- `btDefaultCollisionConfiguration`、`btDiscreteDynamicsWorld`、`bt32BitAxisSweep3`、
   `btSequentialImpulseConstraintSolver` 及其默认 `btContactSolverInfo` 与 MMD 一致。
 - MMD Joint 线性弹簧 Z 分量映射到 Bullet Z，不采用 PmxNLib 的 Z/Y 特殊映射。
 - native C++ 固定使用 Visual C++ 2010 SP1 `cl.exe 16.00.40219.01`、`/fp:fast /Ox`。
-- C ABI 版本为 5，与 Blender host adapter 保持一致，并提供刚体动态状态快照与修复引导。
+- C ABI 版本为 6，与 Blender host adapter 保持一致，并提供刚体动态状态快照与修复引导。
 
 源码 revision 证据另见：
 
@@ -33,6 +33,16 @@
 验证结果为 `339/339` rigid-body transforms、`4068/4068` float32 components 逐 bit
 相同，最大误差为 `0`。这个结论只证明 raw Bullet core；不把 Blender 骨架适配器或
 MMD 每次播放产生的宿主层差异算作 native core parity。
+
+## 连续播放轨迹的重放
+
+`tests/mmd_raw_continuous_parity.py` 把 `tests/tools/capture_mmd_raw_trace.py` 抓到的
+MMD 播放轨迹逐次调用重放：跟骨刚体每步写入 MMD 的运动状态，动态刚体只在 MMD 自己
+改写过的调用写入。这里不重排 broadphase，两边都用各自建世界时的顺序。
+
+Rossi + 一段 6 秒动作的两份轨迹：401 / 401 与 396 / 396 次调用逐位相同，各有连续
+360 步以上动态刚体完全由解算器自己演化；世界变换、插值变换、运动状态、速度、
+激活状态、碰撞标志都在比较之内。
 
 ## 构建
 
