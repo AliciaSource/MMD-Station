@@ -14,6 +14,12 @@ from .runtime import (
     _model_armature,
     active_session_info,
     align_model_physics_to_pose,
+    fast_transport_clear_cache,
+    fast_transport_info,
+    fast_transport_pause,
+    fast_transport_play,
+    fast_transport_precache,
+    fast_transport_stop,
     is_running,
     model_scale_info,
     preview_model_id,
@@ -22,6 +28,7 @@ from .runtime import (
     renumber_preview_models,
     reset_all_previews,
     reset_preview,
+    set_runtime_suspended,
     start_preview,
     stop_preview,
 )
@@ -230,6 +237,81 @@ class SPX_OT_AlignMMDPhysicsToPose(Operator):
         return {"FINISHED"}
 
 
+class SPX_OT_FastTransport(Operator):
+    bl_idname = "surface_proxy.fast_transport"
+    bl_label = "极速播放"
+    bl_description = "由插件按缓存的动作姿态播放，不推进 Blender 时间线；首次经过的帧会先由 Blender 求值一次"
+
+    action: EnumProperty(
+        items=(
+            ("PLAY", "播放", "从当前位置播放；到达末尾后再次播放会回到起点并重置物理"),
+            ("PAUSE", "暂停", "暂停并把 Blender 时间线放到当前显示的帧"),
+            ("STOP", "回到起点", "回到起始帧并按该帧姿态重置物理"),
+            ("CLEAR", "清空缓存", "丢弃已缓存的动作姿态，下次播放时重新读取"),
+        ),
+        options={"HIDDEN"},
+    )
+
+    def execute(self, context):
+        try:
+            if self.action == "PLAY":
+                fast_transport_play(context)
+            elif self.action == "PAUSE":
+                fast_transport_pause()
+            elif self.action == "STOP":
+                fast_transport_stop(context)
+            else:
+                fast_transport_clear_cache()
+        except RuntimeError as error:
+            report(self, {"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class SPX_OT_FastTransportPrecache(Operator):
+    bl_idname = "surface_proxy.fast_transport_precache"
+    bl_label = "预缓存动作"
+    bl_description = "先把整段帧范围的动作姿态读入缓存，之后播放全程不再经过 Blender 求值；Esc 或右键取消"
+
+    then_play: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def invoke(self, context, _event):
+        info = fast_transport_info()
+        if info is None:
+            report(self, {"ERROR"}, "极速模式尚未启动")
+            return {"CANCELLED"}
+        fast_transport_pause()
+        self._frame = context.scene.frame_current
+        set_runtime_suspended(True)
+        self._total = max(fast_transport_precache(context, budget_seconds=0.0), 1)
+        window_manager = context.window_manager
+        self._timer = window_manager.event_timer_add(0.01, window=context.window)
+        window_manager.modal_handler_add(self)
+        window_manager.progress_begin(0, self._total)
+        return {"RUNNING_MODAL"}
+
+    def modal(self, context, event):
+        if event.type in {"ESC", "RIGHTMOUSE"}:
+            return self._finish(context, {"CANCELLED"})
+        if event.type != "TIMER":
+            return {"RUNNING_MODAL"}
+        remaining = fast_transport_precache(context)
+        context.window_manager.progress_update(self._total - remaining)
+        if remaining:
+            return {"RUNNING_MODAL"}
+        return self._finish(context, {"FINISHED"})
+
+    def _finish(self, context, result):
+        window_manager = context.window_manager
+        window_manager.event_timer_remove(self._timer)
+        window_manager.progress_end()
+        context.scene.frame_set(self._frame)
+        set_runtime_suspended(False)
+        if self.then_play and result == {"FINISHED"}:
+            fast_transport_play(context)
+        return result
+
+
 def register_settings(cls):
     bpy.types.Object.spx_physics_preview_selected = BoolProperty(
         name="参与物理预览",
@@ -415,6 +497,39 @@ def _draw_transport(box, settings, running):
     reset.operator(SPX_OT_ResetMMDPhysicsPreview.bl_idname, icon="FILE_REFRESH")
 
 
+def _draw_fast_transport(box, info):
+    column = box.column(align=True)
+    row = column.row(align=True)
+    if info["playing"]:
+        row.operator(SPX_OT_FastTransport.bl_idname, text="暂停", icon="PAUSE").action = "PAUSE"
+    elif info["cached"] < info["total"]:
+        # Missing frames are read first, so the whole run comes from the cache.
+        row.operator(
+            SPX_OT_FastTransportPrecache.bl_idname,
+            text="播放动作",
+            icon="PLAY",
+        ).then_play = True
+    else:
+        row.operator(SPX_OT_FastTransport.bl_idname, text="播放动作", icon="PLAY").action = "PLAY"
+    row.operator(SPX_OT_FastTransport.bl_idname, text="回到起点", icon="REW").action = "STOP"
+    cache_row = column.row(align=True)
+    cache_row.enabled = not info["playing"]
+    cache_row.operator(
+        SPX_OT_FastTransportPrecache.bl_idname,
+        text="预缓存动作",
+        icon="IMPORT",
+    ).then_play = False
+    cache_row.operator(SPX_OT_FastTransport.bl_idname, text="清空缓存", icon="TRASH").action = "CLEAR"
+    frame = int(round(info["frame"])) if info["positioned"] else info["start"]
+    column.label(
+        text=iface(
+            f"帧 {frame} / {info['start']}–{info['end']}"
+            + f"  已缓存 {info['cached']} / {info['total']}"
+        ),
+        icon="TIME",
+    )
+
+
 def _draw_sessions(box, sessions):
     active_box = box.box()
     active_box.label(text="正在预览的模型", icon="OUTLINER_OB_ARMATURE")
@@ -475,6 +590,9 @@ def draw_preview(layout, settings):
     if settings.preview_display_mode == "FAST":
         display.label(text="拖骨骼或播放动作时帧率受 Blender 限制", icon="INFO")
     _draw_transport(box, settings, running)
+    fast = fast_transport_info()
+    if fast is not None:
+        _draw_fast_transport(box, fast)
     if sessions:
         _draw_sessions(box, sessions)
 
@@ -523,6 +641,8 @@ def draw_preview(layout, settings):
 
 
 CLASSES = (
+    SPX_OT_FastTransport,
+    SPX_OT_FastTransportPrecache,
     SPX_OT_StartMMDPhysicsPreview,
     SPX_OT_StopMMDPhysicsPreview,
     SPX_OT_StopAllMMDPhysicsPreviews,

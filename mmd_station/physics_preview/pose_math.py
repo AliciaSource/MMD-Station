@@ -108,6 +108,43 @@ def decompose(matrices):
     return location, matrices_to_quaternions(rotation), scale, valid
 
 
+def compose(location, quaternions, scale):
+    """Inverse of ``decompose``: wxyz quaternions back to (K, 4, 4) matrices."""
+    matrices = np.zeros((len(location), 4, 4), dtype=np.float64)
+    rotation = quaternions_to_matrices(quaternions[:, [1, 2, 3, 0]])
+    matrices[:, :3, :3] = rotation * scale[:, np.newaxis, :]
+    matrices[:, :3, 3] = location
+    matrices[:, 3, 3] = 1.0
+    return matrices
+
+
+def interpolate_poses(first, second, factor):
+    """Blend two pose buffers bone by bone: linear location and scale, nlerp rotation."""
+    if factor <= 0.0:
+        return first.copy()
+    if factor >= 1.0:
+        return second.copy()
+    location_a, rotation_a, scale_a, valid_a = decompose(first)
+    location_b, rotation_b, scale_b, valid_b = decompose(second)
+    rotation_b = np.where(
+        (np.einsum("ij,ij->i", rotation_a, rotation_b) < 0.0)[:, np.newaxis],
+        -rotation_b,
+        rotation_b,
+    )
+    rotation = rotation_a + (rotation_b - rotation_a) * factor
+    rotation /= np.linalg.norm(rotation, axis=1, keepdims=True)
+    result = compose(
+        location_a + (location_b - location_a) * factor,
+        rotation,
+        scale_a + (scale_b - scale_a) * factor,
+    )
+    # Mirrored or collapsed bones cannot be decomposed; they switch at the midpoint.
+    broken = ~(valid_a & valid_b)
+    if broken.any():
+        result[broken] = (first if factor < 0.5 else second)[broken]
+    return result
+
+
 class PoseLayout:
     """Static hierarchy tables of one armature, indexed like ``pose.bones``."""
 

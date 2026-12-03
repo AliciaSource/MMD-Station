@@ -1,6 +1,21 @@
 """Generated English catalog for the existing Chinese MMD Station msgids."""
 
 ENGLISH = {
+    "极速播放": "Fast Playback",
+    "由插件按缓存的动作姿态播放，不推进 Blender 时间线；首次经过的帧会先由 Blender 求值一次": "The add-on plays the motion from cached poses without advancing Blender's timeline; a frame is evaluated by Blender once the first time it is reached",
+    "从当前位置播放；到达末尾后再次播放会回到起点并重置物理": "Play from the current position; playing again after the end returns to the start and resets physics",
+    "暂停": "Pause",
+    "暂停并把 Blender 时间线放到当前显示的帧": "Pause and put Blender's timeline on the frame being shown",
+    "回到起点": "Back to Start",
+    "回到起始帧并按该帧姿态重置物理": "Return to the first frame and reset physics at its pose",
+    "清空缓存": "Clear Cache",
+    "丢弃已缓存的动作姿态，下次播放时重新读取": "Discard the cached motion poses; they are read again on the next playback",
+    "预缓存动作": "Precache Motion",
+    "先把整段帧范围的动作姿态读入缓存，之后播放全程不再经过 Blender 求值；Esc 或右键取消": "Read the motion poses of the whole frame range into the cache first, so playback never goes through Blender's evaluation; Esc or right click cancels",
+    "极速模式尚未启动": "Fast mode is not running",
+    "播放动作": "Play Motion",
+    "帧 ": "Frame ",
+    "  已缓存 ": "  cached ",
     "显示方式": "Display",
     "预览结果的显示方式；切换前需停止全部物理预览": "How the preview result is displayed; stop every physics preview before switching",
     "Blender 显示": "Blender Display",

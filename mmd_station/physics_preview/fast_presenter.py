@@ -295,25 +295,38 @@ class FastPresenter:
             if layer is not None:
                 layer.data.foreach_get("uv", uv)
             uv = uv.reshape(-1, 2)
-            streams["pos"].append(np.zeros((corners, 3), dtype=np.float32))
-            streams["nrm"].append(normals)
-            streams["uv"].append(uv)
-            streams["bidx0"].append(indices[corner_vertex, :4])
-            streams["bwgt0"].append(weights[corner_vertex, :4])
-            streams["bidx1"].append(indices[corner_vertex, 4:])
-            streams["bwgt1"].append(weights[corner_vertex, 4:])
-            self._position_slices.append((obj.name, slice(offset, offset + corners), corner_vertex, matrix))
+            # Corners that share vertex, UV and normal become one GPU vertex.
+            key = np.empty((corners, 6), dtype=np.float32)
+            key[:, 0] = corner_vertex
+            key[:, 1:3] = uv
+            key[:, 3:6] = normals
+            packed = np.ascontiguousarray(key).view(
+                np.dtype((np.void, key.dtype.itemsize * key.shape[1]))
+            ).ravel()
+            _unique, first, inverse = np.unique(packed, return_index=True, return_inverse=True)
+            unique_vertex = corner_vertex[first]
+            count = len(first)
+            streams["pos"].append(np.zeros((count, 3), dtype=np.float32))
+            streams["nrm"].append(normals[first])
+            streams["uv"].append(uv[first])
+            streams["bidx0"].append(indices[unique_vertex, :4])
+            streams["bwgt0"].append(weights[unique_vertex, :4])
+            streams["bidx1"].append(indices[unique_vertex, 4:])
+            streams["bwgt1"].append(weights[unique_vertex, 4:])
+            self._position_slices.append(
+                (obj.name, slice(offset, offset + count), unique_vertex, matrix)
+            )
             mesh.calc_loop_triangles()
-            count = len(mesh.loop_triangles)
-            loops = np.empty(count * 3, dtype=np.int32)
-            slots = np.empty(count, dtype=np.int32)
+            triangle_count = len(mesh.loop_triangles)
+            loops = np.empty(triangle_count * 3, dtype=np.int32)
+            slots = np.empty(triangle_count, dtype=np.int32)
             mesh.loop_triangles.foreach_get("loops", loops)
             mesh.loop_triangles.foreach_get("material_index", slots)
-            loops = loops.reshape(-1, 3) + offset
+            loops = inverse.ravel()[loops].astype(np.int32).reshape(-1, 3) + offset
             for slot in np.unique(slots):
                 material = mesh.materials[int(slot)] if int(slot) < len(mesh.materials) else None
                 triangles.setdefault(material, []).append(loops[slots == slot])
-            offset += corners
+            offset += count
         self.vertex_count = offset
         self._streams = {name: np.concatenate(values) if values else np.zeros((0, 1), np.float32)
                          for name, values in streams.items()}

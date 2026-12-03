@@ -9,3 +9,5 @@
 - Add a display selector above the start button. "Blender Display" stays the default; "Fast Mode" lets the add-on skin and draw the model on the GPU with MMD material values to check physics at a high frame rate, without Blender materials.
 
 - Rearrange the physics preview panel: status in the title row, scope, models, display and transport first; solver settings, rigid body tools and notes in collapsible sections.
+
+- Fast Mode gets its own playback: each frame's pose is read from Blender once and cached, then the add-on plays the motion with physics at display rate without advancing Blender's timeline. The solver steps on a worker thread while Blender redraws.

@@ -238,7 +238,8 @@ class PoseInputAdapter:
                 self._reconstruct_levels,
                 pose_bones,
             )
-        targets = session._submit_pose_targets(pose)
+        # Interactive ticks only: offline stepping keeps submitting every target.
+        targets = session._submit_pose_targets(pose, kinematic_only=True)
         self.cache_prepared_input(pose, targets, force_presentation=False)
         session.pending_animation = self.cached_animation_pose
         self.fast_captures += 1
