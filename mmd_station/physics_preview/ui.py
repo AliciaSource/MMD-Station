@@ -380,8 +380,8 @@ def register_settings(cls):
         name="物理 DLL",
         description="选择预览 DLL 的目标实现；切换前需停止全部物理预览",
         items=(
-            ("MMD", "MMD 本体", "使用按 MikuMikuDance 9.32 x64 初始化路径构建的 DLL"),
-            ("PMX", "PMX Editor", "使用已与 PmxNLib 2.5 对齐的 DLL"),
+            ("MMD", "MMD 本体", "按 MikuMikuDance 9.32 x64 构建的 DLL；解算核心已用其播放轨迹逐位验证"),
+            ("PMX", "PMX Editor", "按 PmxNLib 2.5 的行为实现的 DLL；尚未与原程序逐位对照"),
         ),
         default="MMD",
     )

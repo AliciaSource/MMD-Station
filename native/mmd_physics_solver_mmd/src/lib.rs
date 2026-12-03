@@ -692,8 +692,13 @@ impl Solver {
                     .applied_body_target
                     .lerp(binding.last_body_target, factor);
                 let handle = self.bodies[body_index];
+                // Motion state only, as MikuMikuDance does: the step moves the body
+                // there and derives its linear and angular velocity from the change.
                 self.world
-                    .set_rigidbody_position(handle, target.position.scaled_array(self.world_scale))
+                    .set_rigidbody_motion_state_position(
+                        handle,
+                        target.position.scaled_array(self.world_scale),
+                    )
                     .map_err(|error| error.to_string())?;
                 if binding.target_translation_only {
                     if let Some(source_euler) = binding.source_euler {
@@ -1658,6 +1663,146 @@ mod tests {
         {
             assert!((sequential_value - skipped_value).abs() < 1.0e-4);
         }
+    }
+
+    #[test]
+    fn bone_following_body_carries_the_velocity_of_its_target() {
+        let anchor = BodyDesc {
+            mode: 0,
+            shape: 0,
+            has_bone: 1,
+            size: Vec3 {
+                x: 0.2,
+                y: 0.2,
+                z: 0.2,
+            },
+            collision_mask: u16::MAX as u32,
+            ..BodyDesc::default()
+        };
+        let mut solver = Solver::new(&[anchor], &[]).unwrap();
+        for step in 1..=3 {
+            solver
+                .set_bone_target(
+                    0,
+                    Transform {
+                        position: Vec3 {
+                            x: 0.25 * step as f32,
+                            y: 0.0,
+                            z: 0.0,
+                        },
+                        rotation: Quat::default(),
+                    },
+                )
+                .unwrap();
+            solver.step(1.0 / 60.0, 10).unwrap();
+        }
+        let state = solver.world.rigidbody_states().unwrap()[0];
+        // 0.25 units in one 60 Hz step.
+        assert!((state.linear_velocity[0] - 15.0).abs() < 1.0e-3);
+        assert!(state.linear_velocity[1].abs() < 1.0e-6);
+        assert!(state.linear_velocity[2].abs() < 1.0e-6);
+        let mut output = [Transform::default(); 1];
+        solver.transforms(&mut output).unwrap();
+        assert!((output[0].position.x - 0.75).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn step_equals_the_raw_call_given_the_same_motion_states() {
+        // A bone-following anchor with a chain of three simulated links below it.
+        let cube = Vec3 {
+            x: 0.2,
+            y: 0.2,
+            z: 0.2,
+        };
+        let anchor = BodyDesc {
+            mode: 0,
+            shape: 0,
+            has_bone: 1,
+            size: cube,
+            collision_mask: u16::MAX as u32,
+            ..BodyDesc::default()
+        };
+        let link = |z: f32| BodyDesc {
+            mode: 1,
+            shape: 0,
+            transform: Transform {
+                position: Vec3 { x: 0.0, y: 0.0, z },
+                rotation: Quat::default(),
+            },
+            size: cube,
+            mass: 1.0,
+            linear_damping: 0.5,
+            angular_damping: 0.5,
+            collision_mask: u16::MAX as u32,
+            ..BodyDesc::default()
+        };
+        let joint = |body_a: u32, z: f32| JointDesc {
+            body_a,
+            body_b: body_a + 1,
+            transform: Transform {
+                position: Vec3 { x: 0.0, y: 0.0, z },
+                rotation: Quat::default(),
+            },
+            ..JointDesc::default()
+        };
+        let bodies = [anchor, link(-1.0), link(-2.0), link(-3.0)];
+        let joints = [joint(0, -0.5), joint(1, -1.5), joint(2, -2.5)];
+        let mut stepped = Solver::new(&bodies, &joints).unwrap();
+        let mut raw = Solver::new(&bodies, &joints).unwrap();
+
+        for step in 1..=60u32 {
+            let time = step as f32 / 60.0;
+            // The first steps only translate, the later ones also turn the bone.
+            let angle = if step <= 10 { 0.0 } else { 0.8 * (time * 3.0).sin() };
+            stepped
+                .set_bone_target(
+                    0,
+                    Transform {
+                        position: Vec3 {
+                            x: (time * 4.0).sin(),
+                            y: 0.3 * time,
+                            z: 0.2 * (time * 5.0).cos() - 0.2,
+                        },
+                        rotation: Quat {
+                            x: 0.0,
+                            y: (angle * 0.5).sin(),
+                            z: 0.0,
+                            w: (angle * 0.5).cos(),
+                        },
+                    },
+                )
+                .unwrap();
+            stepped.step(1.0 / 60.0, 10).unwrap();
+            let mut expected = [BasisTransform::default(); 4];
+            stepped.basis_transforms(&mut expected).unwrap();
+
+            // The same motion state through the call pattern of MikuMikuDance itself.
+            raw.set_body_target_basis(0, expected[0]).unwrap();
+            raw.step_raw(1.0 / 60.0, 10).unwrap();
+            let mut actual = [BasisTransform::default(); 4];
+            raw.basis_transforms(&mut actual).unwrap();
+
+            for (body, (expected, actual)) in expected.iter().zip(&actual).enumerate() {
+                let expected_bits = expected
+                    .basis_row_major
+                    .iter()
+                    .chain(expected.position.array().iter())
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>();
+                let actual_bits = actual
+                    .basis_row_major
+                    .iter()
+                    .chain(actual.position.array().iter())
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>();
+                assert_eq!(expected_bits, actual_bits, "step {step}, body {body}");
+            }
+        }
+        // The chain did follow the anchor.
+        let mut output = [Transform::default(); 4];
+        stepped.transforms(&mut output).unwrap();
+        assert!(output[3].position.array().iter().all(|value| value.is_finite()));
+        assert!((output[3].position.z - -3.0).abs() > 1.0e-3);
     }
 
     #[test]

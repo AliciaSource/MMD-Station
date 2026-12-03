@@ -530,6 +530,22 @@ impl BulletWorld {
         })
     }
 
+    /// Moves only the motion state. A kinematic body takes it over in the next
+    /// simulation step, where Bullet also derives its velocity from the change.
+    pub fn set_rigidbody_motion_state_position(
+        &mut self,
+        handle: RigidBodyHandle,
+        position: [f32; 3],
+    ) -> Result<(), BulletError> {
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_set_rigidbody_motion_state_position(
+                self.raw.as_ptr(),
+                handle.0,
+                position.as_ptr(),
+            )
+        })
+    }
+
     pub fn set_rigidbody_motion_state_rotation(
         &mut self,
         handle: RigidBodyHandle,
@@ -781,6 +797,11 @@ mod ffi {
             world: *mut World,
             states: *const RigidBodyState,
             count: i32,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_set_rigidbody_motion_state_position(
+            world: *mut World,
+            index: i32,
+            position: *const f32,
         ) -> i32;
         pub fn mmd_anim_bullet_world_set_rigidbody_motion_state_rotation(
             world: *mut World,

@@ -129,6 +129,11 @@ mmd_anim_bullet_world_set_rigidbody_transform(
     const float position[3],
     const float rotation_xyzw[4]);
 MMD_ANIM_BULLET_API mmd_anim_bullet_status
+mmd_anim_bullet_world_set_rigidbody_motion_state_position(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    const float position[3]);
+MMD_ANIM_BULLET_API mmd_anim_bullet_status
 mmd_anim_bullet_world_set_rigidbody_motion_state_rotation(
     mmd_anim_bullet_world *world,
     int32_t index,

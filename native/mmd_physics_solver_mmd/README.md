@@ -44,6 +44,13 @@ Rossi + 一段 6 秒动作的两份轨迹：401 / 401 与 396 / 396 次调用逐
 360 步以上动态刚体完全由解算器自己演化；世界变换、插值变换、运动状态、速度、
 激活状态、碰撞标志都在比较之内。
 
+## 跟骨刚体的驱动
+
+`step` 对跟骨刚体只写运动状态（位置与旋转），世界变换与线速度、角速度由 Bullet 在
+下一步的 `saveKinematicState` 里得出，这是 MMD 自己的做法。原生测试
+`step_equals_the_raw_call_given_the_same_motion_states` 保证它与
+`set_body_target_basis` + `step_raw` 逐位相同。复位与显式摆放仍用传送接口。
+
 ## 构建
 
 ```powershell

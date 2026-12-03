@@ -4,7 +4,8 @@ The trace comes from MikuMikuDance 9.32 x64 with a hook on
 btDiscreteDynamicsWorld::stepSimulation: every call stores each body's full state
 before and after.  Here every call is replayed in order:
 
-* bone-following bodies get MikuMikuDance's motion state for that call;
+* bone-following bodies get MikuMikuDance's motion state for that call, through the
+  solver's own set_body_target_basis;
 * a dynamic body is touched only where MikuMikuDance itself rewrote it between two
   calls (its physics resets while not playing); those states are copied in;
 * everything else is left to evolve on its own, so any drift stays and is reported.
@@ -186,7 +187,9 @@ for record in calls:
     pre, post = pre[1:], post[1:]
     kinematic = (pre["flags"] & KINEMATIC) != 0
     modes = np.zeros(body_count, dtype=np.uint8)
-    modes[kinematic] = 2
+    for index in np.flatnonzero(kinematic):
+        motion = pre["values"][index, 24:36]
+        solver.set_body_target_basis(int(index), motion[9:12].tolist(), motion[0:9].tolist())
     if previous_post is not None:
         rewritten = (
             (bits(previous_post["values"][:, 0:12]) != bits(pre["values"][:, 0:12])).any(axis=1)

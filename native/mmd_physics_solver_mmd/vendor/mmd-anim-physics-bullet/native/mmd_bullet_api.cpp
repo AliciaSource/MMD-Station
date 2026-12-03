@@ -875,6 +875,27 @@ mmd_anim_bullet_status mmd_anim_bullet_world_apply_world_delta(
     return MMD_ANIM_BULLET_OK;
 }
 
+mmd_anim_bullet_status mmd_anim_bullet_world_set_rigidbody_motion_state_position(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    const float position[3]) {
+    if (!world || !position) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "world or position buffer is null");
+    }
+    if (index < 0 || static_cast<size_t>(index) >= world->rigidbody_count) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "rigidbody index out of range");
+    }
+    RigidBodyEntry &entry = world->rigidbodies[static_cast<size_t>(index)];
+    if (entry.motion_state) {
+        btTransform transform;
+        entry.motion_state->getWorldTransform(transform);
+        transform.setOrigin(btVector3(position[0], position[1], position[2]));
+        entry.motion_state->setWorldTransform(transform);
+    }
+    g_last_error[0] = '\0';
+    return MMD_ANIM_BULLET_OK;
+}
+
 mmd_anim_bullet_status mmd_anim_bullet_world_set_rigidbody_motion_state_rotation(
     mmd_anim_bullet_world *world,
     int32_t index,
