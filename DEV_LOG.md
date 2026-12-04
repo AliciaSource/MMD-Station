@@ -1,5 +1,27 @@
 # Development Log
 
+## 2026-12-03 - v1.0.4-dev 两个目标都按静置姿态绑定；「更新刚体 / Joint 到当前姿态」不再影响预览
+
+- 目的：用户要求两件事。一是 MMD 本体目标也像 PMX Editor 目标那样，在摆好姿态的帧上不用先点「更新刚体 / Joint 到当前姿态」就能启动；二是让那个操作在现在的绑定方式下不出错（上一条里，PMX Editor 目标下先点它会让姿态叠加两次）。
+- 绑定（`runtime.py`）：
+  - `_body_desc` 给解算器的骨骼变换从「启动时的姿态」改为「骨骼的静置姿态」，刚体取它在静置时的矩阵。MMD 目标 DLL 内部的绑定关系本来就由这两者算出，所以不用改原生代码。
+  - 建世界后，MMD 目标配「Blender 求值」时多一步 `_place_bodies_on_pose`：带骨骼的刚体放到「骨骼自静置以来的变换 × 刚体静置矩阵」并停下（`mmd_solver_reset_body_basis`，这也是 MikuMikuDance 复位时放刚体的位置）；跟骨刚体先用 `mmd_solver_set_body_target_transform` 把这里记成 `step` 插值的起点，否则第一帧会从静置位置插值过来。「MMD 原生求值」和 PMX Editor 目标各自原有的复位不变。
+  - 世界重建后把会话的目标缓存清掉，新解算器的第一次提交发送全部骨骼目标（原先靠描述符里带着当前姿态才不出错）。
+  - 显示用的 0 型刚体偏移、极速播放重设启动快照时的偏移，也都改成按静置姿态算。
+- 「更新刚体 / Joint 到当前姿态」（`align_model_physics_to_pose`）：
+  - 除了原有的静置矩阵 `mmd_station_physics_rest_matrix`，现在还在每个刚体与 Joint 对象上记下它把对象摆到的矩阵 `mmd_station_physics_posed_matrix`。
+  - 求对象静置位置的规则，预览（`_physics_rest_world`）和操作自己（`_alignment_rest_matrix`）用同一条：没有记录的对象就在它现在的位置；还停在被摆到的位置的取记录的静置矩阵；摆过之后又改动的，把改动按同一个变换带回静置姿态（原先下一次执行会把这种改动丢掉）；旧版本摆过、没留「摆到的矩阵」的对象，只在它正好停在当前姿态会把它摆到的位置时按记录的静置矩阵算，否则按现在的位置算。
+  - 骨架在静置位置时执行：有完整记录的对象回到各自的静置位置（原先会把摆出去的位置记成新的静置位置）；旧版本留下的对象仍按原约定刷新。
+  - 姿态增量的计算提成 `_pose_deltas`，操作与预览共用。操作的说明文字改写，翻译表同步。
+- `pmx_export.py`：`rigid_values` / `joint_values` 可传入静置矩阵；被摆到姿态处的对象按静置位置取值，其余对象仍直接取对象自己的矩阵，所以与导出文件逐位一致的结论不变。
+- 行为变化：
+  - MMD 本体目标：在非静置的帧上启动，刚体不再带着一个恒定的错位；从静置帧启动的行为与原来相同（刚体就建在那里，再放一次是同一个位置）。
+  - 用源 PMX 数值的条件比原来容易满足：对象被摆到姿态处时，原先因为旋转对不上源文件而退回 Blender 的数值，现在按静置矩阵比对。
+  - 旧版本摆过刚体、且之后换了帧又没再点的工程：对象停在别的姿态处，按现在的位置算，会错位，和旧版本在这种状态下一样；在任意一帧再点一次该操作即可。
+- 波及：两个目标的预览与烘焙都经过这次改动的描述符路径；PMX Editor 目标只在对象被摆过时结果不同。
+- 验证：新增自包含回归 `physics_rest_binding_regression`（两个 DLL 各一遍：在姿态帧直接启动时刚体在姿态处、场景对象不动、第一帧不甩；先摆到姿态再启动得到同一个世界，换一帧启动也一样；摆过之后的改动被带回静置姿态；骨架在静置位置时执行回到静置；旧版本留下的对象在同一帧被认出），已并入默认矩阵。默认自包含矩阵 4.4.3 / 5.2.1 共 67 / 68：没过的是 5.2.1 上的 `mmd_morph_editor_regression`（形态键编辑器，与物理无关），随后单独重跑 4 次全过，是偶发。真实资产 19 项 38 / 38。`pmx_editor_export_parity` 两个版本 182 / 182、拉回 287 / 287、字段差异 0。`mmd_pose_source_parity` 两个版本通过。`mmd_end_to_end_probe`（MMD 目标、Blender 求值、Rossi 配 Teo，4.4.3）：先点操作再启动，动态刚体到 MMD 的距离「每帧中位数的中位」0.0036、「每帧均值的中位」0.0112，与改动前的存档（0.0036 / 0.0111）一致；去掉点操作那一步、直接在姿态帧启动，各项数字与点了的完全相同（临时脚本，没有留成回归）。离线 pytest 29 / 29。Blender 4.5 本机没有，未测。
+- 未打包、未 push。
+
 ## 2026-12-03 - v1.0.4-dev PMX 编辑器目标只留编辑器的做法；导出再导入的一致性实测
 
 - 目的：用户看到面板上有两种驱动方式后决定 PMX Editor 目标只留一种。去掉上一条加的「驱动方式」选项和原先的驱动（按预览开始时的位置绑定骨骼、跟骨刚体的目标在子步之间插值），这个目标现在只按 PMX Editor 动作视图的方式建世界和推进。
@@ -779,9 +801,3 @@
 - 插件产品名、N 面板标题与分类统一改为 `MMD Station`；本地项目目录由 `MMD-Skirt-Proxy-Creator` 改为 `MMD-Station`，Python package 由 `mmd_skirt_proxy_creator` 改为 `mmd_station`，README、native build 脚本和测试入口同步使用新路径。为保护旧 `.blend` 工程兼容性，既有 `surface_proxy.*` operator id、`Scene.surface_proxy_creator` 与 `surface_proxy_*` IDProperty 均保持不变。
 - 真实 Blender 4.4 开发安装已迁移为 `addons\mmd_station` Junction，并移除旧 `addons\mmd_skirt_proxy_creator` Junction；原 Morph AI 的基础地址、API Key、模型设置已迁入新 AddonPreferences 并保存，物理预设复制到 `presets\mmd_station\physics`，旧预设目录保留作回退备份。
 - 真实用户配置安装验证输出 `MMD_STATION_INSTALLED_ADDON_OK`，并通过材质顺序、Morph 编辑器、用户排序、刚体缩放诊断、代理创建、镜像命名与完整 headless smoke 等选定回归，最终输出 `MMD_STATION_SELECTED_REGRESSIONS_OK`。版本保持 V0.1.8，不打包 ZIP、不 push；GitHub remote 仓库名仍保持 `MMD-Skirt-Proxy-Creator`，等待单独授权后再改。
-
-## 2026-08-28 - V0.1.8 MMD 查看器材质与 3D 视图双向选择
-
-- MMD 查看器材质 Tab 的每一行新增与骨骼 Tab 一致的右侧箭头。点击后会在当前 MMD 模型内定位并以 Object Mode 选中所有实际使用该材质的 Mesh，最后一个目标材质同时成为活动 Mesh 的 active material slot；列表活动行同步高亮。表头与材质行共用的列布局同时加入箭头占位，既有序号、Blender 材质名、MMD 名称和 MMD 英文名仍保持对齐。
-- 批量选择区下方新增“将勾选项选入 Blender”和“从 3D 视图同步选中材质”。前者只操作 Mesh Object 选择，不进入 Edit Mode、不改面选择；后者从 3D 视图中已选 Mesh 收集其实际被面使用的全部材质，并将 active material 对应列表行设为活动行。所有查找都限制在当前 MMD Root，避免同名或外部 Mesh 干扰。
-- Blender 4.4.3 回归覆盖单材质箭头定位、多材质 Mesh 的 Object Mode 批量选择与反向同步，`MMD_MATERIAL_ORDER_REGRESSION_OK` 通过；全量 Python `py_compile` 与 `git diff --check` 通过。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。

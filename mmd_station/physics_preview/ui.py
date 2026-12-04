@@ -177,7 +177,7 @@ class SPX_OT_ResetAllMMDPhysicsPreviews(Operator):
 class SPX_OT_AlignMMDPhysicsToPose(Operator):
     bl_idname = "surface_proxy.align_mmd_physics_to_pose"
     bl_label = "更新刚体与 Joint 到当前姿态"
-    bl_description = "根据 Rest Pose 到当前 Pose 的骨骼变换更新刚体和 Joint；物理烘焙结果会切回源 Action，并停用会覆盖矩阵的 Blender Rigid Body World"
+    bl_description = "按骨骼从静置姿态到当前姿态的变换，把刚体和 Joint 对象摆到当前姿态处，便于查看和编辑；物理预览与烘焙不需要先执行它，执行过也不影响结果。物理烘焙结果会切回源 Action，并停用会覆盖矩阵的 Blender Rigid Body World"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):

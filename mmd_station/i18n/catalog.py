@@ -995,7 +995,7 @@ ENGLISH = {
     '查看和编辑 MMD 骨骼、刚体与 Joint': 'View and edit MMD Bones, Rigid Bodies, and Joints',
     '查看类型': 'View Type',
     '校对材质 ID 与物体编号': 'Proof material ID and object number',
-    '根据 Rest Pose 到当前 Pose 的骨骼变换更新刚体和 Joint；物理烘焙结果会切回源 Action，并停用会覆盖矩阵的 Blender Rigid Body World': 'Updates Rigid Bodies and Joints based on bone transformations from Rest Pose to current Pose; physics bake results switch back to the source Action and disable Blender Rigid Body World which overwrites the matrix',
+    '按骨骼从静置姿态到当前姿态的变换，把刚体和 Joint 对象摆到当前姿态处，便于查看和编辑；物理预览与烘焙不需要先执行它，执行过也不影响结果。物理烘焙结果会切回源 Action，并停用会覆盖矩阵的 Blender Rigid Body World': 'Moves the rigid body and Joint objects onto the current pose, by the transform of each bone from the rest pose, for viewing and editing; physics previews and bakes do not need it first, and are not affected by it. Physics bake results switch back to the source Action, and a Blender Rigid Body World that would overwrite the matrices is disabled',
     '根据代理重算权重': 'Recalculate weights based on agents',
     '根据勾选源项创建镜像对象，并重新映射骨骼与刚体端点': 'creates a mirror object based on the checked source item and remaps the bone and rigid body endpoints',
     '根据所选刚体创建 Joint': 'Creates a Joint based on the selected rigid body',

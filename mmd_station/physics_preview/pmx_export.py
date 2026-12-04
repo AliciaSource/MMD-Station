@@ -7,6 +7,9 @@ same order, the same mathutils arithmetic as mmd_tools' exporter
 from them equals the one PMX Editor builds from the file, bit for bit
 (tests/pmx_editor_export_parity.py compares against a real export).
 
+One exception: an object that "update rigid body/Joint to current pose" has moved
+onto a pose is taken at its rest matrix, not where an export would find it now.
+
 Values are in the file's space and units: Y up, lengths multiplied by the export
 scale.
 """
@@ -39,9 +42,11 @@ def first_bone_name(armature):
     return None
 
 
-def rigid_values(obj, scale):
-    """One rigid body's file values."""
-    location, rotation, object_scale = obj.matrix_world.decompose()
+def rigid_values(obj, scale, rest_world=None):
+    """One rigid body's file values. ``rest_world``: its matrix in the rest pose, for
+    an object that has been moved onto a pose and would be exported from there."""
+    matrix_world = obj.matrix_world if rest_world is None else rest_world
+    location, rotation, object_scale = matrix_world.decompose()
     rotation = rotation.to_euler("YXZ")
     rigid = obj.mmd_rigid
     body = obj.rigid_body
@@ -68,9 +73,11 @@ def rigid_values(obj, scale):
     }
 
 
-def joint_values(obj, scale, body_indices):
-    """One joint's file values; a body that is not exported is -1."""
-    location, rotation, object_scale = obj.matrix_world.decompose()
+def joint_values(obj, scale, body_indices, rest_world=None):
+    """One joint's file values; a body that is not exported is -1. ``rest_world`` as
+    for ``rigid_values``."""
+    matrix_world = obj.matrix_world if rest_world is None else rest_world
+    location, rotation, object_scale = matrix_world.decompose()
     rotation = rotation.to_euler("YXZ")
     constraint = obj.rigid_body_constraint
     joint = obj.mmd_joint

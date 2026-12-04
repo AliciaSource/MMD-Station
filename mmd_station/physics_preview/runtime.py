@@ -44,6 +44,7 @@ _MIN_TIMER_DELAY = 0.001
 _VIEW_LAYER_UPDATE_DEPTH = 0
 _TIMER_DEADLINE = PreviewDeadlineScheduler(minimum_delay=_MIN_TIMER_DELAY)
 _REST_MATRIX_KEY = "mmd_station_physics_rest_matrix"
+_POSED_MATRIX_KEY = "mmd_station_physics_posed_matrix"
 
 
 def _update_view_layer():
@@ -146,20 +147,87 @@ def _matrix_values(matrix):
     return [matrix[row][column] for row in range(4) for column in range(4)]
 
 
-def _stored_matrix(obj):
-    values = obj.get(_REST_MATRIX_KEY)
+def _stored_matrix(obj, key=_REST_MATRIX_KEY):
+    values = obj.get(key)
     if values is None or len(values) != 16:
         return None
     return Matrix(tuple(tuple(values[index:index + 4]) for index in range(0, 16, 4)))
 
 
-def _rest_matrix(obj, captured_matrix, refresh):
-    stored = None if refresh else _stored_matrix(obj)
-    if stored is not None:
-        return stored
-    matrix = captured_matrix.copy()
-    obj[_REST_MATRIX_KEY] = _matrix_values(matrix)
-    return matrix
+def _alignment_rest_matrix(obj, captured_matrix, refresh):
+    """The rest matrix "update rigid body/Joint to current pose" works from, kept on
+    the object.
+
+    An object the operator has placed before carries its rest matrix and the matrix
+    it was given. Still where it was put, its rest matrix stands; changed since, the
+    change is taken back to the rest pose with it. An object placed by a version that
+    did not record where keeps its stored rest matrix unless the armature is in rest
+    position, when what it shows now becomes the rest, as it always did.
+    """
+    rest = _stored_matrix(obj)
+    posed = _stored_matrix(obj, _POSED_MATRIX_KEY)
+    if rest is not None and posed is not None:
+        if _matrix_changed(captured_matrix, posed):
+            rest = rest @ posed.inverted_safe() @ captured_matrix
+    elif rest is None or refresh:
+        rest = captured_matrix.copy()
+    obj[_REST_MATRIX_KEY] = _matrix_values(rest)
+    return rest
+
+
+def _pose_deltas(armature, rigids, joints):
+    """Per object, the transform from the rest pose to the current one: a rigid body
+    goes with its bone, a joint with its first body, or its second when the first has
+    no bone. Objects that go with nothing are left out."""
+    armature_world = armature.matrix_world.copy()
+    rigid_deltas = {}
+    for rigid in rigids:
+        bone_name = rigid.mmd_rigid.bone
+        pose_bone = armature.pose.bones.get(bone_name) if bone_name else None
+        if pose_bone is None:
+            continue
+        rest_bone_world = armature_world @ pose_bone.bone.matrix_local
+        pose_bone_world = armature_world @ pose_bone.matrix
+        rigid_deltas[rigid] = pose_bone_world @ rest_bone_world.inverted_safe()
+    deltas = dict(rigid_deltas)
+    for joint in joints:
+        constraint = joint.rigid_body_constraint
+        anchor = constraint.object1 if constraint is not None else None
+        if anchor not in rigid_deltas and constraint is not None:
+            anchor = constraint.object2
+        delta = rigid_deltas.get(anchor)
+        if delta is not None:
+            deltas[joint] = delta
+    return deltas
+
+
+def _physics_rest_world(obj, pose_delta):
+    """Where a rigid body or joint object stands in the rest pose, and whether that
+    is somewhere else than where it stands now.
+
+    Normally it stands there. "Update rigid body/Joint to current pose" moves these
+    objects onto a pose and leaves on each its rest matrix and the matrix it gave it:
+    an object still where it was put is at its rest matrix, one changed since is taken
+    back by the same transform. An object moved by a version that did not record
+    where counts as moved only while it stands exactly where the current pose would
+    put it, which is how such a file is left by "update, then preview".
+    """
+    current = obj.matrix_world
+    rest = _stored_matrix(obj)
+    if rest is None:
+        return current.copy(), False
+    posed = _stored_matrix(obj, _POSED_MATRIX_KEY)
+    if posed is not None:
+        if not _matrix_changed(current, posed):
+            return rest, _matrix_changed(current, rest)
+        return rest @ posed.inverted_safe() @ current, True
+    if (
+        pose_delta is not None
+        and _matrix_changed(current, rest)
+        and not _matrix_changed(current, pose_delta @ rest)
+    ):
+        return rest, True
+    return current.copy(), False
 
 
 def _authored_object_world_matrix(obj, cache=None):
@@ -251,15 +319,13 @@ def align_model_physics_to_pose(root):
 
     refresh_references = original_pose_position == "REST"
     rigid_rest_matrices = {
-        obj: _rest_matrix(obj, captured_rigids[obj], refresh_references)
+        obj: _alignment_rest_matrix(obj, captured_rigids[obj], refresh_references)
         for obj in rigids
     }
     joint_rest_matrices = {
-        obj: _rest_matrix(obj, captured_joints[obj], refresh_references)
+        obj: _alignment_rest_matrix(obj, captured_joints[obj], refresh_references)
         for obj in joints
     }
-    armature_world = armature.matrix_world.copy()
-    rigid_deltas = {}
     aligned_rigids = 0
     rigid_body_world = bpy.context.scene.rigidbody_world
     rigid_body_world_enabled = bool(
@@ -286,29 +352,28 @@ def align_model_physics_to_pose(root):
             current_subframe = bpy.context.scene.frame_subframe
             bpy.context.scene.frame_set(current_frame, subframe=current_subframe)
             _update_view_layer()
+        deltas = _pose_deltas(armature, rigids, joints)
         for rigid in rigids:
-            bone_name = rigid.mmd_rigid.bone
-            pose_bone = armature.pose.bones.get(bone_name) if bone_name else None
-            if pose_bone is None:
+            delta = deltas.get(rigid)
+            if delta is None:
                 continue
-            rest_bone_world = armature_world @ pose_bone.bone.matrix_local
-            pose_bone_world = armature_world @ pose_bone.matrix
-            delta = pose_bone_world @ rest_bone_world.inverted_safe()
             rigid.matrix_world = delta @ rigid_rest_matrices[rigid]
-            rigid_deltas[rigid] = delta
             aligned_rigids += 1
 
         aligned_joints = 0
         for joint in joints:
-            constraint = joint.rigid_body_constraint
-            anchor = constraint.object1 if constraint is not None else None
-            if anchor not in rigid_deltas and constraint is not None:
-                anchor = constraint.object2
-            delta = rigid_deltas.get(anchor)
+            delta = deltas.get(joint)
             if delta is None:
                 continue
             joint.matrix_world = delta @ joint_rest_matrices[joint]
             aligned_joints += 1
+        # Where each object was put, so that previews and the next update can tell an
+        # object still standing there from one changed since.
+        posed_matrix_cache = {}
+        for obj in (*rigids, *joints):
+            obj[_POSED_MATRIX_KEY] = _matrix_values(
+                _authored_object_world_matrix(obj, posed_matrix_cache)
+            )
         _update_view_layer()
         alignment_completed = True
     except Exception:
@@ -475,11 +540,16 @@ def _pmx_native_matrix_transform(matrix, import_scale, library=None):
     )
 
 
-def _pmx_native_object_transform(obj, import_scale, library=None):
-    transform = _pmx_native_matrix_transform(obj.matrix_world, import_scale, library=library)
+def _pmx_native_object_transform(obj, import_scale, library=None, rest_world=None):
+    """``rest_world``: the object's rest matrix when it stands somewhere else."""
+    transform = _pmx_native_matrix_transform(
+        obj.matrix_world if rest_world is None else rest_world,
+        import_scale,
+        library=library,
+    )
     if library is None or library.path.name != "mmd_physics_solver_mmd_abi6.dll":
         return transform
-    pmx_euler = _pmx_source_euler(obj)
+    pmx_euler = _pmx_source_euler(obj, rest_world)
     return Transform(
         transform.position,
         pmx_euler_to_blender_quaternion(
@@ -489,8 +559,11 @@ def _pmx_native_object_transform(obj, import_scale, library=None):
     )
 
 
-def _pmx_source_euler(obj):
-    euler = obj.rotation_euler
+def _pmx_source_euler(obj, rest_world=None):
+    if rest_world is None:
+        euler = obj.rotation_euler
+    else:
+        euler = rest_world.decompose()[1].to_euler("YXZ")
     return Vec3(-float(euler.x), -float(euler.z), -float(euler.y))
 
 
@@ -656,7 +729,7 @@ def _read_pmx_physics(path):
     return model_name, rigids, joints
 
 
-def _load_source_physics(root, rigids, joints):
+def _load_source_physics(root, rigids, joints, moved_rest=lambda obj: None):
     import_folder = root.get("import_folder")
     if not import_folder:
         return None
@@ -703,7 +776,7 @@ def _load_source_physics(root, rigids, joints):
             by_name[item[0]].append(item)
         values = []
         for obj in objects:
-            fallback = _pmx_source_euler(obj)
+            fallback = _pmx_source_euler(obj, moved_rest(obj))
             matches = by_name[_mmd_physics_name(obj, attribute)]
             if not matches:
                 values.append(None)
@@ -725,9 +798,9 @@ def _load_source_physics(root, rigids, joints):
     joint_items = aligned_source_items(joints, source_joints, "mmd_joint")
 
     return (
-        [Vec3.from_value(item[1]) if item is not None else _pmx_source_euler(obj)
+        [Vec3.from_value(item[1]) if item is not None else _pmx_source_euler(obj, moved_rest(obj))
          for obj, item in zip(rigids, rigid_items)],
-        [Vec3.from_value(item[1]) if item is not None else _pmx_source_euler(obj)
+        [Vec3.from_value(item[1]) if item is not None else _pmx_source_euler(obj, moved_rest(obj))
          for obj, item in zip(joints, joint_items)],
         rigid_items,
         joint_items,
@@ -786,25 +859,45 @@ def _mmd_position_roundtrip(position, bone_position):
     )
 
 
-def _body_desc(obj, armature, import_scale=1.0, library=None):
+def _body_desc(
+    obj,
+    armature,
+    import_scale=1.0,
+    library=None,
+    rest_world=None,
+    armature_world=None,
+):
+    """A body where it stands in the rest pose, bound to its bone's rest pose.
+
+    ``rest_world``: the object's rest matrix when it stands somewhere else;
+    ``armature_world``: the armature's world matrix the rest pose is taken in.
+    """
     rigid = obj.mmd_rigid
     body = obj.rigid_body
     blocked = tuple(rigid.collision_group_mask)
     collision_mask = sum(1 << index for index, value in enumerate(blocked) if not value)
     pose_bone = armature.pose.bones.get(rigid.bone) if rigid.bone else None
-    bone_world = armature.matrix_world @ pose_bone.matrix if pose_bone else obj.matrix_world
+    if armature_world is None:
+        armature_world = armature.matrix_world
+    object_world = obj.matrix_world if rest_world is None else rest_world
+    bone_world = armature_world @ pose_bone.bone.matrix_local if pose_bone else object_world
     object_scale = _uniform_world_scale(obj)
     export_scale = 1.0 / import_scale
     shape_size = Vector(rigid.size) * object_scale
     shape_size *= export_scale
-    object_transform = _pmx_native_object_transform(obj, import_scale, library=library)
+    object_transform = _pmx_native_object_transform(
+        obj,
+        import_scale,
+        library=library,
+        rest_world=rest_world,
+    )
     bone_transform = _pmx_native_matrix_transform(bone_world, import_scale, library=library)
     if (
         pose_bone is not None
         and library is not None
         and library.path.name == "mmd_physics_solver_mmd_abi6.dll"
     ):
-        rest_bone_world = armature.matrix_world @ pose_bone.bone.head_local
+        rest_bone_world = armature_world @ pose_bone.bone.head_local
         rest_bone_position = Vec3.from_value(
             tuple(float(value) * export_scale for value in rest_bone_world)
         )
@@ -868,7 +961,7 @@ def _scene_is_playing(scene):
     return bool(screen is not None and screen.is_animation_playing)
 
 
-def _joint_desc(obj, body_indices, import_scale=1.0, library=None):
+def _joint_desc(obj, body_indices, import_scale=1.0, library=None, rest_world=None):
     constraint = obj.rigid_body_constraint
     if constraint.object1 not in body_indices or constraint.object2 not in body_indices:
         return None
@@ -882,7 +975,7 @@ def _joint_desc(obj, body_indices, import_scale=1.0, library=None):
     return JointDesc(
         body_indices[constraint.object1],
         body_indices[constraint.object2],
-        _pmx_native_object_transform(obj, import_scale, library=library),
+        _pmx_native_object_transform(obj, import_scale, library=library, rest_world=rest_world),
         linear_lower,
         linear_upper,
         _constraint_vector(constraint, "limit_ang_{axis}_lower"),
@@ -996,6 +1089,13 @@ class PreviewSession:
                 {name: False for name in self.saved_bone_connections},
             )
             _update_view_layer()
+            # Where every rigid body and joint stands in the rest pose. Taken once:
+            # resets put the objects back as they are now.
+            deltas = _pose_deltas(self.armature, all_rigids, all_joints)
+            self.rest_worlds = {
+                obj.name: _physics_rest_world(obj, deltas.get(obj))
+                for obj in (*all_rigids, *all_joints)
+            }
             body_indices = {obj: index for index, obj in enumerate(self.rigids)}
             joint_descs = []
             joint_source_eulers = []
@@ -1010,10 +1110,13 @@ class PreviewSession:
                     body_indices,
                     self.import_scale,
                     library=self.library,
+                    rest_world=self._moved_rest(joint),
                 )
                 if desc is not None and desc.body_a != desc.body_b:
                     joint_descs.append(desc)
-                    joint_source_eulers.append(_pmx_source_euler(joint))
+                    joint_source_eulers.append(
+                        _pmx_source_euler(joint, self._moved_rest(joint))
+                    )
                     self.joints.append(joint)
             self.joint_names = [joint.name for joint in self.joints]
             if self.editor_drive:
@@ -1025,16 +1128,20 @@ class PreviewSession:
                         self.armature,
                         self.import_scale,
                         library=self.library,
+                        rest_world=self._moved_rest(obj),
+                        armature_world=self.saved_armature_matrix,
                     )
                     for obj in self.rigids
                 ]
                 self.joint_descs = joint_descs
-                self.body_source_eulers = [_pmx_source_euler(obj) for obj in self.rigids]
+                self.body_source_eulers = [
+                    _pmx_source_euler(obj, self._moved_rest(obj)) for obj in self.rigids
+                ]
                 self.joint_source_eulers = joint_source_eulers
             self.source_pmx_path = None
             self.source_rigid_indices = (None,) * len(self.rigids)
             source_physics = (
-                _load_source_physics(self.root, self.rigids, self.joints)
+                _load_source_physics(self.root, self.rigids, self.joints, self._moved_rest)
                 if self.solver_target == "MMD"
                 else None
             )
@@ -1072,12 +1179,11 @@ class PreviewSession:
             pose_bone = self.armature.pose.bones.get(bone_name) if bone_name else None
             if pose_bone is None:
                 continue
-            if self.editor_drive:
-                # PMX Editor binds a body to its bone in the rest pose.
-                bone_world = self.saved_armature_matrix @ pose_bone.bone.matrix_local
-            else:
-                bone_world = self.armature.matrix_world @ pose_bone.matrix
-            self.bone_offsets[index] = bone_world.inverted_safe() @ rigid.matrix_world
+            # A body is bound to its bone in the rest pose.
+            bone_world = self.saved_armature_matrix @ pose_bone.bone.matrix_local
+            self.bone_offsets[index] = (
+                bone_world.inverted_safe() @ self.rest_worlds[rigid.name][0]
+            )
             if int(rigid.mmd_rigid.type) != 0:
                 self.saved_basis[bone_name] = self.saved_pose_basis[bone_name].copy()
                 self.bone_drivers[bone_name] = index
@@ -1113,14 +1219,23 @@ class PreviewSession:
                 self._abort_start()
                 raise
 
+    def _moved_rest(self, obj):
+        """The rest matrix of a rigid body or joint object that "update rigid
+        body/Joint to current pose" left somewhere else; None for one at rest."""
+        matrix, moved = self.rest_worlds[obj.name]
+        return matrix if moved else None
+
     def _build_editor_descriptors(self):
         """Bodies and joints as the PMX exported now holds them, each body bound to
         its bone's rest pose, and the model PMX Editor's sequence acts on."""
         scale = 1.0 / self.import_scale
         body_indices = {obj: index for index, obj in enumerate(self.rigids)}
-        body_values = [pmx_export.rigid_values(obj, scale) for obj in self.rigids]
+        body_values = [
+            pmx_export.rigid_values(obj, scale, self._moved_rest(obj)) for obj in self.rigids
+        ]
         joint_values = [
-            pmx_export.joint_values(obj, scale, body_indices) for obj in self.joints
+            pmx_export.joint_values(obj, scale, body_indices, self._moved_rest(obj))
+            for obj in self.joints
         ]
         pose_bones = self.armature.pose.bones
         self.body_descs = []
@@ -1141,8 +1256,12 @@ class PreviewSession:
             pmx_export.joint_desc(values, len(body_values), self.library)
             for values in joint_values
         ]
-        self.body_source_eulers = [_pmx_source_euler(obj) for obj in self.rigids]
-        self.joint_source_eulers = [_pmx_source_euler(obj) for obj in self.joints]
+        self.body_source_eulers = [
+            _pmx_source_euler(obj, self._moved_rest(obj)) for obj in self.rigids
+        ]
+        self.joint_source_eulers = [
+            _pmx_source_euler(obj, self._moved_rest(obj)) for obj in self.joints
+        ]
         self.editor_model = pmx_editor_host.EditorModel(
             [values["mode"] for values in body_values],
             pmx_editor_host.locked_joints(
@@ -1157,14 +1276,21 @@ class PreviewSession:
             ),
         )
 
-    def _refresh_editor_bindings(self, layout):
-        """Per body: the bone whose transform places it, and that bone's rest."""
-        # A body without a bone goes with the bone the file lists first.
-        fallback = layout.index.get(pmx_export.first_bone_name(self.armature), 0)
-        indices = [
-            fallback if pose_bone is None else layout.index[pose_bone.name]
-            for pose_bone in self.rigid_pose_bones
-        ]
+    def _refresh_rest_bindings(self, layout):
+        """Per body that a bone places: its slot, that bone, and the bone's rest."""
+        # PMX Editor moves a body without a bone with the bone the file lists first.
+        fallback = (
+            layout.index.get(pmx_export.first_bone_name(self.armature), 0)
+            if self.editor_drive
+            else None
+        )
+        slots = []
+        indices = []
+        for slot, pose_bone in enumerate(self.rigid_pose_bones):
+            index = fallback if pose_bone is None else layout.index[pose_bone.name]
+            if index is not None:
+                slots.append(slot)
+                indices.append(index)
         bones = self.armature.data.bones
         start = pose_math.from_blender_matrix(self.saved_armature_matrix)
         rest_world = np.array(
@@ -1174,29 +1300,58 @@ class PreviewSession:
             ],
             dtype=np.float64,
         ).reshape(-1, 4, 4)
-        self._editor_bone_indices = np.asarray(indices, dtype=np.int64)
-        self._editor_rest_world_inverse = np.linalg.inv(rest_world)
-        self._editor_to_solver, self._editor_from_solver = pmx_editor_host.solver_basis(
-            self.import_scale
+        self._rest_slots = np.asarray(slots, dtype=np.int64)
+        self._rest_bone_indices = np.asarray(indices, dtype=np.int64)
+        self._rest_world_inverse = np.linalg.inv(rest_world)
+        self._to_solver, self._from_solver = pmx_editor_host.solver_basis(self.import_scale)
+
+    def _pose_skins(self, pose_matrices=None):
+        """Each bone-placed body's bone transform since the rest pose, solver space."""
+        if pose_matrices is None:
+            pose_matrices = pose_math.read_pose_matrices(self.armature.pose.bones)
+        return pmx_editor_host.skins(
+            pose_matrices,
+            self._rest_bone_indices,
+            pose_math.from_blender_matrix(self.armature.matrix_world),
+            self._rest_world_inverse,
+            self._to_solver,
+            self._from_solver,
         )
 
     def _fill_editor_targets(self, pose_matrices=None):
         """Where PMX Editor puts each body for a pose: skin * initial."""
-        if pose_matrices is None:
-            pose_matrices = pose_math.read_pose_matrices(self.armature.pose.bones)
         model = self.editor_model
         pmx_editor_host.placed_rows(
             model.initial_rows,
-            pmx_editor_host.skins(
-                pose_matrices,
-                self._editor_bone_indices,
-                pose_math.from_blender_matrix(self.armature.matrix_world),
-                self._editor_rest_world_inverse,
-                self._editor_to_solver,
-                self._editor_from_solver,
-            ),
+            self._pose_skins(pose_matrices),
             model.target_rows,
         )
+
+    def _place_bodies_on_pose(self):
+        """MMD DLL, poses from Blender: the bodies were created where they stand in
+        the rest pose. Put each where the current pose has its bone and stop it
+        there, which is where MikuMikuDance's physics reset puts them, and take that
+        as where the bone-following ones come from."""
+        slots = self._rest_slots
+        if not len(slots):
+            return
+        solver = self.solver
+        offset = self.body_offset
+        buffer = solver.basis_transforms()
+        rows = np.frombuffer(buffer, dtype=np.float32).reshape(-1, pmx_editor_host.ROW)
+        targets = (buffer._type_ * len(slots))()
+        target_rows = np.frombuffer(targets, dtype=np.float32).reshape(-1, pmx_editor_host.ROW)
+        pmx_editor_host.placed_rows(rows[offset + slots], self._pose_skins(), target_rows)
+        quaternions = pose_math.matrices_to_quaternions(
+            target_rows[:, 3:].reshape(-1, 3, 3).astype(np.float64)
+        )
+        for position, slot in enumerate(slots):
+            index = offset + int(slot)
+            if self.rigid_modes[slot] == 0:
+                w, x, y, z = quaternions[position]
+                # The target the next step starts interpolating from.
+                solver.set_body_target_transform(index, target_rows[position, :3], (x, y, z, w))
+            solver.reset_body_matrix(index, targets[position])
 
     def _abort_start(self):
         """Undo what __init__ changed in the scene before it gives up."""
@@ -1256,12 +1411,9 @@ class PreviewSession:
         for index in self.bone_offsets:
             pose_bone = pose_bones.get(self.rigids[index].mmd_rigid.bone)
             if pose_bone is not None:
-                if self.editor_drive:
-                    bone_world = self.saved_armature_matrix @ pose_bone.bone.matrix_local
-                else:
-                    bone_world = self.armature.matrix_world @ pose_bone.matrix
+                bone_world = self.saved_armature_matrix @ pose_bone.bone.matrix_local
                 self.bone_offsets[index] = (
-                    bone_world.inverted_safe() @ self.rigids[index].matrix_world
+                    bone_world.inverted_safe() @ self.rest_worlds[self.rigids[index].name][0]
                 )
         self._refresh_hotpath_bindings()
         self.pose_input.invalidate()
@@ -1378,8 +1530,7 @@ class PreviewSession:
             ],
             dtype=np.int64,
         )
-        if self.editor_drive:
-            self._refresh_editor_bindings(layout)
+        self._refresh_rest_bindings(layout)
         if hasattr(self, "pose_input"):
             self.pose_input.refresh_bindings()
 
@@ -1534,10 +1685,14 @@ class PreviewSession:
                 self.armature,
                 self.import_scale,
                 library=self.library,
+                rest_world=self._moved_rest(obj),
+                armature_world=self.saved_armature_matrix,
             )
             for obj in self.rigids
         ]
-        self.body_source_eulers = [_pmx_source_euler(obj) for obj in self.rigids]
+        self.body_source_eulers = [
+            _pmx_source_euler(obj, self._moved_rest(obj)) for obj in self.rigids
+        ]
         self.joint_descs = []
         self.joint_source_eulers = []
         for joint in self.joints:
@@ -1546,12 +1701,15 @@ class PreviewSession:
                 body_indices,
                 self.import_scale,
                 library=self.library,
+                rest_world=self._moved_rest(joint),
             )
             if desc is not None and desc.body_a != desc.body_b:
                 self.joint_descs.append(desc)
-                self.joint_source_eulers.append(_pmx_source_euler(joint))
+                self.joint_source_eulers.append(
+                    _pmx_source_euler(joint, self._moved_rest(joint))
+                )
         source_physics = (
-            _load_source_physics(self.root, self.rigids, self.joints)
+            _load_source_physics(self.root, self.rigids, self.joints, self._moved_rest)
             if self.solver_target == "MMD"
             else None
         )
@@ -2029,6 +2187,8 @@ class PreviewWorld:
             )
             session.mmd_step_count = 0
             session.pose_input.invalidate()
+            # A new solver has seen no bone target yet.
+            session._target_keys = None
         if old_solver is not None:
             old_solver.close()
         self.mmd_sources = tuple(
@@ -2053,6 +2213,9 @@ class PreviewWorld:
                 session._fill_editor_targets()
             pmx_editor_host.reset(solver, self.editor_models)
             self.editor_time_bank = 0.0
+        elif not self.mmd_sources:
+            for session in self.sessions:
+                session._place_bodies_on_pose()
         self.time_driver.reset()
         self.pending_step_seconds = None
         self.generation += 1
