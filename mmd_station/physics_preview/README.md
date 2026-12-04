@@ -45,6 +45,16 @@ Rust ABI v6 提供刚体、物理骨骼朝向、Joint frame、刚体动态状态
 
 骨架在静置位置（Rest Position）时执行：有完整记录的对象回到各自的静置位置；旧版本留下、没有「摆到的矩阵」的对象仍按原来的约定，把现在的位置记为新的静置位置。
 
+## 手动改姿态时（没有播放）
+
+交互 tick 不强制求值：改过的姿态要等 Blender 自己重绘时求值，下一个 tick 才拿到。所以物理的输入比骨骼自身的数值晚一轮（Blender 显示）或两轮（极速模式：解算在后台线程，结果下一轮才取回）。在这个前提下，跟骨刚体要走得均匀：
+
+- 求值结果与骨骼数值配对。depsgraph 更新时记下骨骼当时的 `matrix_basis`（`PoseInputAdapter.evaluated_basis`）；取用求值结果时，把它记成这份输入对应的数值，而不是骨骼此刻的数值。否则拖动中每隔一次求值就被当成「没有变化」丢掉，跟骨刚体一个 tick 不动、下一个 tick 走两三倍，挂在上面的链条被一下一下地拽。
+- 姿态已改但 Blender 还没求值的 tick 不走物理，时间留给下一步（`PreviewWorld.hold_pending_step`、`take_step_seconds`）。
+- 一个 tick 要补多个 1/60 秒步时，跟骨刚体的目标在各步之间均匀过渡：MMD 本体走 `_advance_wall_clock`（每步写一次骨骼目标，再走整一步）；PMX Editor 目标在 `pmx_editor_host.tick(spread=True)` 里按同样的方式放置。Blender 播放、极速播放和烘焙不走这条路，PMX Editor 目标在那里仍是每帧写一次。
+- 一个 tick 的时间不够一个整步时不走物理。若这个 tick 为了读姿态把物理骨骼放回了动作数值（强制求值的路径，例如操作器调进来的 tick），上一步的结果仍然写回（会话标记 `output_displaced`）；不写回的话，下一个 tick 会把裸露的物理骨骼当成用户清空了姿态而自动重置物理。烘焙在帧率高于 60 时同理。
+- 极速模式的网格在绘制时取 Blender 刚求值的姿态，再把物理结果按「相对父骨」的形式叠上去（`FastPresenter.follow`、`PhysicsResolve.resolve_relative`），所以网格与骨架叠加层始终重合；插件自带播放时显示的仍是缓存的姿态。
+
 ## 姿态来源
 
 「解算设置」里的姿态来源决定物理从哪里读骨骼姿态。默认「Blender 求值」就是上面描述的路径。

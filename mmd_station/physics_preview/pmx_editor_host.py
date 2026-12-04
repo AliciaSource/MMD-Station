@@ -121,6 +121,64 @@ def placed_rows(initial_rows, skin, output):
     output[:, 3:] = (rotation @ initial[:, 3:].reshape(-1, 3, 3)).reshape(-1, 9)
 
 
+def _quaternions(basis):
+    """(n, 3, 3) rotation matrices as (n, 4) wxyz quaternions."""
+    m = basis
+    trace = m[:, 0, 0] + m[:, 1, 1] + m[:, 2, 2]
+    candidates = np.empty((len(m), 4, 4), dtype=np.float64)
+    candidates[:, 0] = np.stack(
+        (trace + 1.0, m[:, 2, 1] - m[:, 1, 2], m[:, 0, 2] - m[:, 2, 0], m[:, 1, 0] - m[:, 0, 1]), axis=1)
+    candidates[:, 1] = np.stack(
+        (m[:, 2, 1] - m[:, 1, 2], 1.0 + m[:, 0, 0] - m[:, 1, 1] - m[:, 2, 2],
+         m[:, 0, 1] + m[:, 1, 0], m[:, 0, 2] + m[:, 2, 0]), axis=1)
+    candidates[:, 2] = np.stack(
+        (m[:, 0, 2] - m[:, 2, 0], m[:, 0, 1] + m[:, 1, 0],
+         1.0 - m[:, 0, 0] + m[:, 1, 1] - m[:, 2, 2], m[:, 1, 2] + m[:, 2, 1]), axis=1)
+    candidates[:, 3] = np.stack(
+        (m[:, 1, 0] - m[:, 0, 1], m[:, 0, 2] + m[:, 2, 0],
+         m[:, 1, 2] + m[:, 2, 1], 1.0 - m[:, 0, 0] - m[:, 1, 1] + m[:, 2, 2]), axis=1)
+    best = np.argmax(np.stack((trace, m[:, 0, 0], m[:, 1, 1], m[:, 2, 2]), axis=1), axis=1)
+    result = candidates[np.arange(len(m)), best]
+    return result / np.linalg.norm(result, axis=1, keepdims=True)
+
+
+def _rotations(quaternions):
+    """(n, 4) wxyz quaternions as (n, 3, 3) rotation matrices."""
+    w, x, y, z = (quaternions[:, index] for index in range(4))
+    result = np.empty((len(quaternions), 3, 3), dtype=np.float64)
+    result[:, 0, 0] = 1.0 - 2.0 * (y * y + z * z)
+    result[:, 0, 1] = 2.0 * (x * y - z * w)
+    result[:, 0, 2] = 2.0 * (x * z + y * w)
+    result[:, 1, 0] = 2.0 * (x * y + z * w)
+    result[:, 1, 1] = 1.0 - 2.0 * (x * x + z * z)
+    result[:, 1, 2] = 2.0 * (y * z - x * w)
+    result[:, 2, 0] = 2.0 * (x * z - y * w)
+    result[:, 2, 1] = 2.0 * (y * z + x * w)
+    result[:, 2, 2] = 1.0 - 2.0 * (x * x + y * y)
+    return result
+
+
+def blended_rows(previous, goal, factor):
+    """Rows ``factor`` of the way from ``previous`` to ``goal``: positions on the
+    straight line, rotations along the shorter turn. A row that did not change keeps
+    exactly its values; at ``factor`` 1 the rows are ``goal``."""
+    if factor >= 1.0:
+        return goal
+    first = previous.astype(np.float64)
+    second = goal.astype(np.float64)
+    rows = first + (second - first) * factor
+    start = _quaternions(first[:, 3:].reshape(-1, 3, 3))
+    end = _quaternions(second[:, 3:].reshape(-1, 3, 3))
+    end = np.where((start * end).sum(axis=1)[:, np.newaxis] < 0.0, -end, end)
+    turn = start + (end - start) * factor
+    turn /= np.linalg.norm(turn, axis=1, keepdims=True)
+    rows[:, 3:] = _rotations(turn).reshape(-1, 9)
+    rows = rows.astype(np.float32)
+    still = (previous == goal).all(axis=1)
+    rows[still] = goal[still]
+    return rows
+
+
 class EditorModel:
     """One model's bodies inside a solver that is driven the editor's way."""
 
@@ -133,6 +191,10 @@ class EditorModel:
         self.initial_rows = None
         self.targets = None
         self.target_rows = None
+        # Where the bone-following bodies were put for the last step that ran.
+        self.applied_rows = None
+        self._blend = None
+        self._blend_rows = None
         self.pulled = 0
 
     def bind(self, solver, body_offset):
@@ -144,6 +206,9 @@ class EditorModel:
         self.targets = (buffer._type_ * self.body_count)()
         self.target_rows = np.frombuffer(self.targets, dtype=np.float32).reshape(-1, ROW)
         self.target_rows[:] = self.initial_rows
+        self.applied_rows = self.initial_rows[self.static_slots].copy()
+        self._blend = (buffer._type_ * len(self.static_slots))()
+        self._blend_rows = np.frombuffer(self._blend, dtype=np.float32).reshape(-1, ROW)
         self.pulled = 0
 
     def place_all(self, solver):
@@ -165,6 +230,20 @@ class EditorModel:
         targets = self.targets
         for slot in self.static_slots:
             solver.place_body_matrix(offset + int(slot), targets[slot], True)
+
+    def place_static_between(self, solver, factor):
+        """The bone-following bodies ``factor`` of the way from where the last step
+        had them to their targets."""
+        self._blend_rows[:] = blended_rows(
+            self.applied_rows, self.target_rows[self.static_slots], factor
+        )
+        offset = self.body_offset
+        blend = self._blend
+        for position, slot in enumerate(self.static_slots):
+            solver.place_body_matrix(offset + int(slot), blend[position], True)
+
+    def remember_applied(self):
+        self.applied_rows = self.target_rows[self.static_slots].copy()
 
     def pull_far_bodies(self, solver):
         """TransformPhysics.PullFarBodys. Returns how many bodies were moved."""
@@ -216,24 +295,36 @@ def reset(solver, models):
     for model in models:
         model.clear_motion(solver)
     solver.step_raw(step_seconds(RESET_STEPS), MAX_SUBSTEPS)
+    for model in models:
+        model.remember_applied()
 
 
-def tick(solver, models, steps):
+def tick(solver, models, steps, spread=False):
     """The steps of one frame and the pull. The bone-following bodies' targets were
-    written before (``place_static``)."""
-    for _step in range(steps):
+    written before (``place_static``), which is the editor's way: all of the frame's
+    movement in its first step.
+
+    ``spread``: walk the bone-following bodies evenly over the steps instead. For a
+    pose edited by hand while nothing plays: the editor redraws, and moves them, once
+    per step then, and a slower host has to make up several steps at a time.
+    """
+    for step in range(1, steps + 1):
+        if spread and steps > 1:
+            for model in models:
+                model.place_static_between(solver, step / steps)
         solver.step_raw(step_seconds(1), MAX_SUBSTEPS)
     for model in models:
+        model.remember_applied()
         model.pull_far_bodies(solver)
 
 
-def advance(world, seconds):
+def advance(world, seconds, spread=False):
     """Advance a world that is driven the editor's way by ``seconds`` of scene time.
 
     The editor knows two rates, one step a frame at 60 fps and two at 30; other
     rates take as many whole steps as their time holds. Runs on the main thread or
     on the step worker; touches the solver and the models' arrays only. Returns True
-    when at least one step ran.
+    when at least one step ran. ``spread`` as for ``tick``.
     """
     world.editor_time_bank += seconds
     steps = int(world.editor_time_bank / STEP_SECONDS + 1.0e-4)
@@ -243,5 +334,5 @@ def advance(world, seconds):
     if steps > world.editor_max_steps:
         steps = world.editor_max_steps
         world.editor_time_bank = 0.0
-    tick(world.solver, world.editor_models, steps)
+    tick(world.solver, world.editor_models, steps, spread)
     return True

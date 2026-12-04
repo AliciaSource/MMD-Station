@@ -1,5 +1,42 @@
 # Development Log
 
+## 2026-12-04 - v1.0.4-dev 拖动骨骼时物理抽搐、极速模式网格落后骨架：修复
+
+- 目的：用户亲自验收时报告两个问题，12 月 3 日那批改动之前的版本都没有。一，两个物理 DLL 下只要在姿态模式里实时拖动骨骼，物理就抽搐；二，极速模式里快速移动骨架，网格要过好一会才跟上。
+- 复现方法：在不显示的桌面上开一个真实的 Blender 窗口（真实主循环，不是后台模式），打开用户的庄方宜工程（不保存），用定时器把 `全ての親` 沿世界 X 轴来回移动（幅度 0.25 m、周期 2 秒），预览照常由自己的定时器驱动。每个 tick 记录：骨骼自身的数值、解算器里一个跟骨刚体的位置、取输入时走了哪条路径；极速模式另记每次绘制时骨架叠加层与网格的位置。临时脚本，没有留在仓库里。
+- 测量（庄方宜，381 刚体，主循环约 62 ms 一轮）：
+
+  | | 12-03 改动前（ceda4a7，Blender 显示） | 修复前（22574ba） | 修复后 |
+  |---|---|---|---|
+  | 取输入的方式 | 每个 tick 强制求值 | 约 58 次沿用旧姿态、40 次取到新姿态 | 每个 tick 都取到新姿态（95 次里 94 次） |
+  | 跟骨刚体原地不动的 tick | 0 | 57% | 0 |
+  | 一次走过 1.8 倍以上的 tick | 0 | 27% | 0 |
+  | 跟骨刚体相对骨骼数值 | 同一轮 | 忽前忽后 | 正好晚一轮（差值中位 0.0 mm） |
+  | 主循环一轮 | 78 ms | 62 ms | 62 ms |
+  | 极速模式：网格落后骨架 | （没有极速模式） | 中位 72 至 84 mm（约 145 ms），最大 177 mm | 0 |
+
+  两个 DLL 的数字基本相同。极速模式下修复后跟骨刚体晚两轮（解算在后台线程，结果下一轮才取回），同样每轮都跟上。
+- 原因一（抽搐）：V3 第一批把交互 tick 的强制求值去掉，改为等 Blender 重绘时自己求值、下一个 tick 再取。取用时把「骨骼此刻的数值」记成了这份输入对应的数值，可求值结果其实属于上一次重绘时的数值。拖动中骨骼数值每轮都在变，于是下一次重绘求出来的新姿态被判成「和已缓存的输入一样」而丢掉，再下一个 tick 发现数值变了又没有新的求值结果，只好沿用旧目标。结果是取一次、丢一次：跟骨刚体一个 tick 不动、下一个 tick 走两轮的距离。12 月 3 日又把跟骨刚体改成「只写运动状态、速度由 Bullet 算」，这种走走停停直接变成速度脉冲，传给挂在上面的链条。
+- 原因二（网格落后）：极速模式的网格用的是「取输入时的姿态 + 那一步的物理结果」，要等后台那一步算完、下一轮取回才画，比 Blender 当场画出的骨架叠加层晚两到三轮。
+- 修法：
+  - `runtime.py` 的 depsgraph 回调在骨架被求值时记下骨骼当时的 `matrix_basis`（`PoseInputAdapter.evaluated_basis`）；`pose_pipeline.py` 取用求值结果时把它记为这份输入对应的数值。这样拖动中每一次求值都会被取到。
+  - 姿态已改但 Blender 还没求值的 tick 不走物理，时间留给下一步（`PreviewWorld.hold_pending_step`、`take_step_seconds`）；播放开始时丢掉留存的时间。
+  - 没有播放、按墙上时钟走的 tick，一次要补多个 1/60 秒步时，跟骨刚体的目标在各步之间均匀过渡。MMD 本体：`PreviewWorld._advance_wall_clock` 按整步推进，每步前把骨骼目标写成上一步与当前之间的插值（`_blend_kinematic_targets`），不改原生库；PMX Editor 目标：`pmx_editor_host.tick(spread=True)`、`EditorModel.place_static_between`。Blender 播放、极速播放、烘焙不走这条路，PMX Editor 目标在那里仍是每帧写一次，和编辑器逐位对照的那条路径没有变。
+  - 极速模式：`FastPresenter.follow` 让每次绘制先读 Blender 刚求值的姿态，再用 `PhysicsResolve.resolve_relative` 把物理结果按「相对父骨」的形式叠上去（`driver_locals`）。插件自带播放时仍显示缓存的姿态。
+  - 没有整步可走的 tick：按墙上时钟走时，一个 tick 的时间可能不够一个 1/60 秒步。强制求值那条路径在读姿态前会把物理骨骼放回动作数值（`_restore_driver_basis`），这时若不走物理，结果就不会写回，下一个 tick 的「姿态被大面积清除」检测会把裸露的骨骼当成用户清空了姿态而自动重置物理（素材回归 `mmd_ik_transform_modal_regression` 抓到）。新增会话标记 `output_displaced`：强制求值放回骨骼后置位，`apply_step` 写回后清除；`PreviewSession.tick`、多模型并行 tick（`_timer_tick_parallel`）、烘焙的 `step()` 在没有走物理但标记置位时照样把上一步的结果写回。极速模式不往骨架写结果，不涉及。
+  - 后台线程里的步进不读会话列表：新增 `PreviewWorld.kinematic_walkers`，和 `mmd_sources` 一样在主线程收集；`tests/test_bake_isolation.py` 的世界替身随之更新。
+- 行为边界：物理的输入比骨骼自身的数值晚一轮（极速模式两轮），12 月 3 日的改动前是同一轮；这是不强制求值的代价，换来的是主循环一轮从 78 ms 降到 62 ms。显示上，网格的非物理部分没有延迟，物理链条只是晚一两轮才对拖动作出反应，不会与父骨脱开。IK 等约束驱动的骨骼同样要等 Blender 求值。
+- 波及：交互取输入的记账对两个目标、两种显示方式都生效；Blender 播放与烘焙的步进没有变。
+- 验证：
+  - `python -m pytest -q tests/test_*.py` 29 项通过。
+  - 默认矩阵 Blender 4.4.3 与 5.2.1 LTS 共 70/70（35 项 × 2）。新增 `tests/physics_interactive_drag_regression.py`（自生成链条，两个 DLL）：按「改骨骼、tick、Blender 求值」的顺序逐轮断言跟骨刚体站在骨骼上一轮的位置；一个 tick 要走四步时四等分；不够一步的 tick 之后物理骨骼仍带着上次的结果、下一个 tick 不自动重置；播放时节奏不变；`resolve_relative` 在原姿态上恒等、在父骨移动后整体跟随。对照：修复前的 22574ba 失败于 `('MMD', 4, 0.03, 0.04)`；把 `output_displaced` 的写回去掉则失败于新加的断言。
+  - 真实素材回归 19 项 × 两个版本 38/38。
+  - PMX Editor 逐位对照没有受影响：宿主对照 `PMX_EDITOR_HOST_OK 240 290`；导出对照两个版本都是 182/182，拉回 287 次，最大误差 0。
+  - MMD 对照没有受影响：`mmd_pose_source_parity` 两个版本通过；端到端探针的数字不变（逐帧中位 0.0036、逐帧均值的中位 0.0112）。
+  - 真实窗口探针（庄方宜，不保存），最终代码：4.4.3 上两个 DLL × 两种显示四种组合，每个 tick 都取到新姿态（94/95、94/95、93/95、92/94，强制求值 0 次）；Blender 显示下跟骨刚体与上一轮骨骼数值之差的中位与 95 分位都是 0.0 mm，极速模式下与上两轮之差同样是 0.0 mm，网格落后骨架 0。5.2.1 LTS 上同一探针：主循环一轮 38 ms（Blender 显示）与 22 ms（极速模式），结论相同，这也是极速模式第一次在 5.2 的真实窗口里实际画出来。
+  - 没有验证的：探针用定时器改骨骼数值，没有真的按住鼠标走 G/R 的 modal 操作（两者走同一条取输入的路径）；Blender 4.5 LTS 本机没有安装，未测。
+- 未打包、未 push。
+
 ## 2026-12-03 - v1.0.4-dev 两个目标都按静置姿态绑定；「更新刚体 / Joint 到当前姿态」不再影响预览
 
 - 目的：用户要求两件事。一是 MMD 本体目标也像 PMX Editor 目标那样，在摆好姿态的帧上不用先点「更新刚体 / Joint 到当前姿态」就能启动；二是让那个操作在现在的绑定方式下不出错（上一条里，PMX Editor 目标下先点它会让姿态叠加两次）。
@@ -795,9 +832,3 @@
 
 - MMD 查看器材质 Tab 的“Blender 材质名”和“MMD 名称”改为与 Morph 编辑器日文名相同的标签式属性绘制：单击交由 `UIList` 激活整行，双击才进入文本编辑，避免用户想切换活动材质时意外改名；“MMD 英文名”保持现有直接编辑行为，其它选择、排序与 3D 视图定位逻辑均未改动。
 - `tests/mmd_material_order_regression.py` 新增 UI 绘制契约断言，确认前两列使用 `emboss=False`、英文名列保持原行为；Blender 4.4.3 `--factory-startup` focused regression 输出 `MMD_MATERIAL_ORDER_REGRESSION_OK`。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
-
-## 2026-08-28 - V0.1.8 项目正式更名为 MMD Station
-
-- 插件产品名、N 面板标题与分类统一改为 `MMD Station`；本地项目目录由 `MMD-Skirt-Proxy-Creator` 改为 `MMD-Station`，Python package 由 `mmd_skirt_proxy_creator` 改为 `mmd_station`，README、native build 脚本和测试入口同步使用新路径。为保护旧 `.blend` 工程兼容性，既有 `surface_proxy.*` operator id、`Scene.surface_proxy_creator` 与 `surface_proxy_*` IDProperty 均保持不变。
-- 真实 Blender 4.4 开发安装已迁移为 `addons\mmd_station` Junction，并移除旧 `addons\mmd_skirt_proxy_creator` Junction；原 Morph AI 的基础地址、API Key、模型设置已迁入新 AddonPreferences 并保存，物理预设复制到 `presets\mmd_station\physics`，旧预设目录保留作回退备份。
-- 真实用户配置安装验证输出 `MMD_STATION_INSTALLED_ADDON_OK`，并通过材质顺序、Morph 编辑器、用户排序、刚体缩放诊断、代理创建、镜像命名与完整 headless smoke 等选定回归，最终输出 `MMD_STATION_SELECTED_REGRESSIONS_OK`。版本保持 V0.1.8，不打包 ZIP、不 push；GitHub remote 仓库名仍保持 `MMD-Skirt-Proxy-Creator`，等待单独授权后再改。

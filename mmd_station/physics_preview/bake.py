@@ -984,7 +984,9 @@ class BakeJob:
         reset_frame = self.frame_index == 0 and self.session.pose_source is not None
         if reset_frame:
             self.world.pending_step_seconds = None
-        if reset_frame or self.world.step():
+        # A frame may hold no whole physics step; the last results still go back
+        # onto the physics bones that reading the pose took off them.
+        if reset_frame or self.world.step() or self.session.output_displaced:
             self.session.apply_step(
                 *self.world.outputs(),
                 present_output=self.mode == "PLAYBACK",

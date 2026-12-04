@@ -318,6 +318,47 @@ class PhysicsResolve:
                 resolved[targets] = inherited
         return resolved
 
+    def driver_locals(self, resolved):
+        """Every driver bone's resolved matrix relative to its resolved parent; a
+        driver without a parent keeps its armature-space matrix."""
+        indices = self.driver_indices
+        local = resolved[indices].copy()
+        parented = ~self._driver_rooted
+        if parented.any():
+            local[parented] = (
+                np.linalg.inv(resolved[self._driver_parent[parented]])
+                @ resolved[indices[parented]]
+            )
+        return local
+
+    def resolve_relative(self, animation, driver_locals):
+        """Final pose of ``members`` for physics results given relative to each
+        driver's parent (``driver_locals``): results solved on an older pose, carried
+        onto ``animation`` without tearing the driven bones off their parents."""
+        resolved = animation.copy()
+        animation_inverse = None
+        for level, parents, parented, slots, full, rotation_only in self._level_plan:
+            if parented.any():
+                if animation_inverse is None:
+                    animation_inverse = np.empty_like(animation)
+                    animation_inverse[self._inverse_rows] = np.linalg.inv(
+                        animation[self._inverse_rows]
+                    )
+                targets = level[parented]
+                sources = parents[parented]
+                resolved[targets] = (
+                    resolved[sources] @ (animation_inverse[sources] @ animation[targets])
+                )
+            driven = full | rotation_only
+            if driven.any():
+                local = driver_locals[slots[driven]]
+                rooted = parents[driven] < 0
+                placed = local.copy()
+                if (~rooted).any():
+                    placed[~rooted] = resolved[parents[driven][~rooted]] @ local[~rooted]
+                resolved[level[driven]] = placed
+        return resolved
+
     def driver_basis(self, resolved, pose_bones):
         """``matrix_basis`` of every driver bone for the resolved pose."""
         layout = self.layout

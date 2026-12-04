@@ -37,6 +37,9 @@ class PoseInputAdapter:
         self.cached_object_basis = {}
         self.cached_frame = None
         self.external_input_evaluated = False
+        # The bones' own values at the moment Blender last evaluated the armature:
+        # what the evaluated pose belongs to. The values may have moved on since.
+        self.evaluated_basis = None
         self.deferred_output_pending = False
         self.force_presentation = True
         self.presentation_phase = 0
@@ -150,6 +153,7 @@ class PoseInputAdapter:
         self.cached_object_basis = {}
         self.cached_frame = None
         self.external_input_evaluated = False
+        self.evaluated_basis = None
         self.force_presentation = True
 
     def raw_input_changes(self):
@@ -187,9 +191,13 @@ class PoseInputAdapter:
         )
         return changed, driver_changed
 
-    def _remember_input_state(self):
+    def _remember_input_state(self, input_basis=None):
         session = self.session
-        self.cached_input_basis = pose_math.read_basis_raw(session.armature.pose.bones)
+        self.cached_input_basis = (
+            pose_math.read_basis_raw(session.armature.pose.bones)
+            if input_basis is None
+            else input_basis
+        )
         self.cached_root_matrix = session.root.matrix_world.copy()
         self.cached_armature_matrix = session.armature.matrix_world.copy()
         self.cached_object_basis = {
@@ -207,10 +215,13 @@ class PoseInputAdapter:
         animation_pose,
         targets,
         force_presentation=True,
+        input_basis=None,
     ):
+        """``input_basis``: the bone values the pose was evaluated from, when they
+        are not the ones the bones hold now."""
         self.cached_animation_pose = animation_pose.copy()
         self.cached_bone_targets = tuple(targets)
-        self._remember_input_state()
+        self._remember_input_state(input_basis)
         if force_presentation:
             self.force_presentation = True
 
@@ -240,7 +251,18 @@ class PoseInputAdapter:
             )
         # Interactive ticks only: offline stepping keeps submitting every target.
         targets = session._submit_pose_targets(pose, kinematic_only=True)
-        self.cache_prepared_input(pose, targets, force_presentation=False)
+        # The pose is the one Blender evaluated at its last redraw. While a bone is
+        # being dragged its values have moved on since; remembering today's values
+        # as this pose's would make the next evaluation look like nothing new.
+        evaluated_basis = self.evaluated_basis
+        if evaluated_basis is not None and len(evaluated_basis) != self.pose_bone_count:
+            evaluated_basis = None
+        self.cache_prepared_input(
+            pose,
+            targets,
+            force_presentation=False,
+            input_basis=evaluated_basis,
+        )
         session.pending_animation = self.cached_animation_pose
         self.fast_captures += 1
 

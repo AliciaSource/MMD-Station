@@ -44,6 +44,8 @@ _MIN_TIMER_DELAY = 0.001
 _VIEW_LAYER_UPDATE_DEPTH = 0
 _TIMER_DEADLINE = PreviewDeadlineScheduler(minimum_delay=_MIN_TIMER_DELAY)
 _REST_MATRIX_KEY = "mmd_station_physics_rest_matrix"
+# The solvers' fixed step, as the single-precision value they use.
+_FIXED_STEP_SECONDS = float(np.float32(1.0 / 60.0))
 _POSED_MATRIX_KEY = "mmd_station_physics_posed_matrix"
 
 
@@ -1205,6 +1207,10 @@ class PreviewSession:
         self.joint_offset = 0
         self.pending_type_zero_displays = ()
         self.pose_input = PoseInputAdapter(self)
+        self.input_pending = False
+        # The physics bones were put back on the motion to read the pose, and the
+        # solver's results have not been written onto them again yet.
+        self.output_displaced = False
         # Frame the pose source evaluates at when the scene is not where the
         # motion is (baking from the action, the fast transport).
         self.pose_frame = None
@@ -1530,6 +1536,14 @@ class PreviewSession:
             ],
             dtype=np.int64,
         )
+        # Bone targets of the bone-following bodies as the solver takes them, one
+        # array shared with numpy for blending between two poses.
+        self._kinematic_blend_targets = (Transform * len(self._kinematic_target_slots))()
+        self._kinematic_blend_rows = np.frombuffer(
+            self._kinematic_blend_targets, dtype=np.float32
+        ).reshape(-1, 7)
+        self._kinematic_goal = None
+        self._kinematic_applied = None
         self._refresh_rest_bindings(layout)
         if hasattr(self, "pose_input"):
             self.pose_input.refresh_bindings()
@@ -1618,7 +1632,56 @@ class PreviewSession:
         )
         for index, target in targets:
             self.solver.set_bone_target(self.body_offset + index, target)
+        self._remember_kinematic_goal()
         return targets
+
+    def _remember_kinematic_goal(self):
+        """The bone targets the bone-following bodies now have, as rows of position
+        and quaternion, next to the ones they had after the last step."""
+        slots = self._kinematic_target_slots
+        if not len(slots) or any(self._target_cache[slot] is None for slot in slots):
+            self._kinematic_goal = None
+            return
+        goal = self._kinematic_blend_rows
+        for position, slot in enumerate(slots):
+            target = self._target_cache[slot]
+            goal[position] = (
+                target.position.x, target.position.y, target.position.z,
+                target.rotation.x, target.rotation.y, target.rotation.z, target.rotation.w,
+            )
+        self._kinematic_goal = goal.copy()
+        if self._kinematic_applied is None:
+            self._kinematic_applied = self._kinematic_goal.copy()
+
+    def _blend_kinematic_targets(self, factor):
+        """Give the solver the bone targets ``factor`` of the way from the last step's
+        to the current ones. Solver and prepared arrays only: may run on the worker."""
+        goal = self._kinematic_goal
+        applied = self._kinematic_applied
+        if goal is None or applied is None:
+            return
+        rows = self._kinematic_blend_rows
+        if factor >= 1.0:
+            rows[:] = goal
+        else:
+            rows[:] = applied + (goal - applied) * factor
+            first = applied[:, 3:7]
+            second = goal[:, 3:7]
+            second = np.where((first * second).sum(axis=1)[:, np.newaxis] < 0.0, -second, second)
+            rotation = first + (second - first) * factor
+            rows[:, 3:7] = rotation / np.linalg.norm(rotation, axis=1)[:, np.newaxis]
+            # A bone that did not move keeps exactly the values it had.
+            still = (applied == goal).all(axis=1)
+            rows[still] = goal[still]
+        offset = self.body_offset
+        targets = self._kinematic_blend_targets
+        solver = self.solver
+        for position, slot in enumerate(self._kinematic_target_slots):
+            solver.set_bone_target(offset + self._target_slots[slot], targets[position])
+
+    def _commit_kinematic_goal(self):
+        if self._kinematic_goal is not None:
+            self._kinematic_applied = self._kinematic_goal
 
     def _rebind_blender_data(self, force=False):
         if not force:
@@ -1785,6 +1848,7 @@ class PreviewSession:
             self.world.reset()
 
     def _prepare_mmd_tools_step(self):
+        self.input_pending = False
         if self._rebind_blender_data():
             self.reset_solver()
             self.auto_reset_count += 1
@@ -1845,11 +1909,16 @@ class PreviewSession:
                 if interactive:
                     # Blender has not evaluated the edit yet. Its own redraw will;
                     # the next tick picks the pose up without forcing an evaluation.
+                    # No step until then: with the old pose the bone-following
+                    # bodies would stand still for this stretch of time and jump on
+                    # the next, and what hangs from them would be jerked.
                     self.pose_input.reuse_prepared_input()
+                    self.input_pending = True
                     _tag_view3d_redraw()
                     return
         if self.canonical_output:
             self._restore_driver_basis()
+            self.output_displaced = True
         _update_view_layer()
         if self.presentation_proxy is not None:
             self.presentation_proxy.sync_from_canonical(self.armature)
@@ -1879,6 +1948,7 @@ class PreviewSession:
         evaluate_output=True,
     ):
         animation = self.pending_animation
+        self.output_displaced = False
         if transforms is None:
             transforms = self.solver.transforms()
             bone_transforms = self.solver.bone_transforms()
@@ -1946,7 +2016,8 @@ class PreviewSession:
                 @ physics
             )
             if self.fast_display:
-                self._present_fast(self._fast_resolver.resolve(animation, physics))
+                resolved = self._fast_resolver.resolve(animation, physics)
+                self._present_fast(resolved, self._fast_resolver.driver_locals(resolved))
             else:
                 resolved = self._resolver.resolve(animation, physics)
                 self._writer.write_basis(
@@ -1969,7 +2040,7 @@ class PreviewSession:
             self.mmd_step_count += 1
         self.pending_animation = None
 
-    def _present_fast(self, pose):
+    def _present_fast(self, pose, driver_locals=None):
         presenter = self.fast_presenter
         if presenter is None:
             return
@@ -1977,6 +2048,15 @@ class PreviewSession:
         if self._fast_tick % 12 == 0:
             presenter.refresh_positions()
         presenter.submit(pose)
+        transport = self.fast_transport
+        if driver_locals is None or (transport is not None and transport.playing):
+            # The add-on's own playback shows cached poses Blender is not at.
+            presenter.follow(None, None)
+        else:
+            # Otherwise the pose shown is the one Blender has evaluated when it
+            # draws, with these physics results carried onto it: the mesh stays
+            # where the bones are drawn while a bone is dragged.
+            presenter.follow(self._fast_resolver, driver_locals)
         if not getattr(self, "suppress_redraw", False):
             _tag_view3d_redraw()
 
@@ -2025,7 +2105,12 @@ class PreviewSession:
             return
         self.world.drain()
         self.prepare_step()
-        if self.step_solver():
+        if self.input_pending:
+            self.world.hold_pending_step()
+            return
+        # A tick may hold no whole step. The results of the last one still have to
+        # go back onto the physics bones if reading the pose took them off.
+        if self.step_solver() or self.output_displaced:
             optimized = self._optimized_input_enabled()
             self.apply_step(
                 *self.world.outputs(),
@@ -2049,11 +2134,12 @@ class PreviewSession:
         if world.drain():
             self.apply_step(*world.outputs(), present_output=False, update_debug=False)
         self.prepare_step()
-        step_seconds = world.pending_step_seconds
-        world.pending_step_seconds = None
+        if self.input_pending:
+            world.hold_pending_step()
+            return
         world.pending_future = _step_executor().submit(
             world.step_explicit,
-            1.0 / 60.0 if step_seconds is None else step_seconds,
+            world.take_step_seconds(),
             int(self.settings.preview_substeps),
         )
 
@@ -2103,6 +2189,14 @@ class PreviewWorld:
         self.editor_models = ()
         self.editor_time_bank = 0.0
         self.editor_max_steps = pmx_editor_host.MAX_SUBSTEPS
+        # Time of ticks that waited for Blender to evaluate an edited pose.
+        self.held_seconds = 0.0
+        # The clock is the wall clock: nothing plays, a pose is being edited by hand.
+        self.wall_clock = False
+        self.wall_time_bank = 0.0
+        # The models whose bone-following bodies the MMD DLL walks between two poses;
+        # like mmd_sources, collected on the main thread and read by the step worker.
+        self.kinematic_walkers = ()
 
     def add(self, session):
         self.sessions.append(session)
@@ -2120,6 +2214,11 @@ class PreviewWorld:
             self.editor_models = tuple(
                 model for model in self.editor_models if model is not session.editor_model
             )
+        if session in self.kinematic_walkers:
+            self._discard_pending_step()
+            self.kinematic_walkers = tuple(
+                walker for walker in self.kinematic_walkers if walker is not session
+            )
         self.sessions.remove(session)
         session.world = None
         session.solver = None
@@ -2132,17 +2231,67 @@ class PreviewWorld:
         self.pending_future = None
         return bool(future.result())
 
-    def step_explicit(self, step_seconds, substeps):
-        # Runs on a worker thread: touches nothing but the solver.
-        if step_seconds <= 0.0:
-            return False
+    def hold_pending_step(self):
+        """Keep the sampled time for a later step instead of spending it now."""
+        if self.pending_step_seconds:
+            self.held_seconds += self.pending_step_seconds
+        self.pending_step_seconds = None
+
+    def take_step_seconds(self):
+        """The time the next step covers: the sampled time and what was held."""
+        step_seconds = self.pending_step_seconds
+        self.pending_step_seconds = None
+        if step_seconds is None:
+            step_seconds = 1.0 / 60.0
+        step_seconds += self.held_seconds
+        self.held_seconds = 0.0
+        return min(
+            step_seconds,
+            self.time_driver.fixed_step_seconds * self.time_driver.max_substeps,
+        )
+
+    def _advance(self, step_seconds, substeps):
+        # May run on a worker thread: touches the solver and arrays the sessions
+        # prepared on the main thread, nothing of Blender.
         if self.mmd_sources:
             return mmd_pose_source.advance(self, step_seconds)
         if self.editor_models:
             self.editor_max_steps = max(int(substeps), 1)
-            return pmx_editor_host.advance(self, step_seconds)
+            return pmx_editor_host.advance(self, step_seconds, spread=self.wall_clock)
+        if self.wall_clock:
+            return self._advance_wall_clock(step_seconds, substeps)
         self.solver.step(step_seconds, substeps)
+        for walker in self.kinematic_walkers:
+            walker._commit_kinematic_goal()
         return True
+
+    def _advance_wall_clock(self, step_seconds, substeps):
+        """MMD DLL while a pose is edited by hand: whole 1/60 s steps, the
+        bone-following bodies walking evenly from where they were to where the pose
+        has them now, so that the velocity the solver derives for them is the
+        velocity of the edit."""
+        self.wall_time_bank += step_seconds
+        steps = int(self.wall_time_bank / _FIXED_STEP_SECONDS + 1.0e-4)
+        if steps <= 0:
+            return False
+        self.wall_time_bank = max(self.wall_time_bank - steps * _FIXED_STEP_SECONDS, 0.0)
+        limit = max(int(substeps), 1)
+        if steps > limit:
+            steps = limit
+            self.wall_time_bank = 0.0
+        solver = self.solver
+        for step in range(1, steps + 1):
+            for walker in self.kinematic_walkers:
+                walker._blend_kinematic_targets(step / steps)
+            solver.step(_FIXED_STEP_SECONDS, 1)
+        for walker in self.kinematic_walkers:
+            walker._commit_kinematic_goal()
+        return True
+
+    def step_explicit(self, step_seconds, substeps):
+        if step_seconds <= 0.0:
+            return False
+        return self._advance(step_seconds, substeps)
 
     def reset(self, prepared_session=None, preserve_pose_session=None):
         self._discard_pending_step()
@@ -2189,6 +2338,8 @@ class PreviewWorld:
             session.pose_input.invalidate()
             # A new solver has seen no bone target yet.
             session._target_keys = None
+            session._kinematic_goal = None
+            session._kinematic_applied = None
         if old_solver is not None:
             old_solver.close()
         self.mmd_sources = tuple(
@@ -2216,27 +2367,23 @@ class PreviewWorld:
         elif not self.mmd_sources:
             for session in self.sessions:
                 session._place_bodies_on_pose()
+        self.kinematic_walkers = (
+            () if self.editor_models or self.mmd_sources else tuple(self.sessions)
+        )
         self.time_driver.reset()
         self.pending_step_seconds = None
+        self.held_seconds = 0.0
+        self.wall_time_bank = 0.0
         self.generation += 1
 
     def step(self, substeps=None):
         # Parallel workers receive only the already-sampled primitive value.
         if substeps is None:
             substeps = self.sessions[0].settings.preview_substeps
-        step_seconds = self.pending_step_seconds
-        self.pending_step_seconds = None
-        if step_seconds is None:
-            step_seconds = 1.0 / 60.0
+        step_seconds = self.take_step_seconds()
         if step_seconds <= 0.0:
             return False
-        if self.mmd_sources:
-            return mmd_pose_source.advance(self, step_seconds)
-        if self.editor_models:
-            self.editor_max_steps = max(int(substeps), 1)
-            return pmx_editor_host.advance(self, step_seconds)
-        self.solver.step(step_seconds, substeps)
-        return True
+        return self._advance(step_seconds, substeps)
 
     def sample_time(self, wall_seconds):
         scene = self.sessions[0].scene
@@ -2244,18 +2391,21 @@ class PreviewWorld:
             int(self.sessions[0].settings.preview_substeps),
             1,
         )
-        sample = (
-            self.time_driver.sample_external
-            if any(
-                session.fast_transport is not None and session.fast_transport.playing
-                for session in self.sessions
-            )
-            else self.time_driver.sample
+        transport_playing = any(
+            session.fast_transport is not None and session.fast_transport.playing
+            for session in self.sessions
         )
+        sample = self.time_driver.sample_external if transport_playing else self.time_driver.sample
+        playing = _scene_is_playing(scene)
+        self.wall_clock = not playing and not transport_playing
+        if not self.wall_clock:
+            # Time held while a pose was edited does not belong to a playback.
+            self.held_seconds = 0.0
+            self.wall_time_bank = 0.0
         decision = sample(
             scene_seconds=_scene_time_seconds(scene),
             wall_seconds=wall_seconds,
-            playing=_scene_is_playing(scene),
+            playing=playing,
         )
         if decision.reset_required:
             self.reset()
@@ -2463,6 +2613,9 @@ def _ensure_preview_model_ids_after_update(scene, _depsgraph):
                 for item in (session.root, session.armature, session.armature.data)
             ):
                 continue
+            session.pose_input.evaluated_basis = pose_math.read_basis_raw(
+                session.armature.pose.bones
+            )
             if session.pose_input.deferred_output_pending:
                 session.pose_input.deferred_output_pending = False
                 raw_changed, _driver_changed = session.pose_input.raw_input_changes()
@@ -2901,11 +3054,14 @@ def _timer_tick_parallel(sessions, wall_seconds):
         except Exception as error:
             session = world.sessions[0]
             _recover_tick_failure(session, error, intervals[session])
-    for world in stepped_worlds:
+    for world in worlds:
         try:
-            outputs = world.outputs()
+            stepped = world in stepped_worlds
+            outputs = None
             for session in prepared:
-                if session.world is world:
+                if session.world is world and (stepped or session.output_displaced):
+                    if outputs is None:
+                        outputs = world.outputs()
                     session.apply_step(*outputs)
                     session.consecutive_tick_failures = 0
         except Exception as error:

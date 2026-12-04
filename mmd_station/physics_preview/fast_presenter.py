@@ -11,6 +11,7 @@ import gpu
 import numpy as np
 
 from ..blender_compat import import_optional_module
+from . import pose_math
 
 
 _BONES_PER_ROW = 256
@@ -259,6 +260,7 @@ class FastPresenter:
         self.mesh_names = tuple(obj.name for obj in meshes)
         self.signature = None
         self.truncated_vertices = 0
+        self._live = None
         self._build(session.armature, meshes, materials_in_order)
         self.submit(self.layout.rest.copy())
         for obj in (*meshes, *_invisible_dependents(session.armature, meshes)):
@@ -396,10 +398,21 @@ class FastPresenter:
             data=gpu.types.Buffer("FLOAT", len(flat), flat),
         )
 
+    def follow(self, resolver, driver_locals):
+        """While a resolver is set, every draw takes the pose Blender has just
+        evaluated and carries these physics results onto it, so the mesh is where the
+        bones are drawn. Without one, the submitted pose is shown as it is."""
+        self._live = None if resolver is None else (resolver, driver_locals)
+
     def draw(self, view_projection):
         armature = bpy.data.objects.get(self.armature_name)
         if armature is None or self.texture is None or not self.batches:
             return
+        if self._live is not None:
+            resolver, driver_locals = self._live
+            pose = pose_math.read_pose_matrices(armature.pose.bones)
+            if len(pose) == self.layout.count:
+                self.submit(resolver.resolve_relative(pose, driver_locals))
         shader = self.shader
         shader.bind()
         shader.uniform_float("viewProjection", view_projection)

@@ -63,16 +63,25 @@ def test_preview_and_frame_callbacks_check_guard():
 def test_parallel_solver_step_does_not_read_rna():
     tree = ast.parse((PACKAGE / "physics_preview/runtime.py").read_text(encoding="utf-8"))
     world = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "PreviewWorld")
-    step = next(n for n in world.body if isinstance(n, ast.FunctionDef) and n.name == "step")
+    # The step and what it calls on the world itself.
+    names = ("step", "take_step_seconds", "_advance")
+    functions = [n for n in world.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    assert len(functions) == len(names)
     namespace = {}
-    exec(compile(ast.Module(body=[step], type_ignores=[]), "<world-step>", "exec"), namespace)
+    exec(compile(ast.Module(body=functions, type_ignores=[]), "<world-step>", "exec"), namespace)
     calls = []
 
     class World:
         pending_step_seconds = 1 / 60
+        held_seconds = 0.0
+        wall_clock = False
+        time_driver = SimpleNamespace(fixed_step_seconds=1 / 60, max_substeps=10)
         mmd_sources = ()
         editor_models = ()
+        kinematic_walkers = ()
         solver = SimpleNamespace(step=lambda *args: calls.append(args))
+        take_step_seconds = namespace["take_step_seconds"]
+        _advance = namespace["_advance"]
 
         @property
         def sessions(self):
