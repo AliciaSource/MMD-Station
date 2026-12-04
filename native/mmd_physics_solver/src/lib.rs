@@ -200,6 +200,15 @@ pub struct Transform {
     pub rotation: Quat,
 }
 
+/// A body's transform in the solver's own space (Y up, PMX units when the world
+/// scale is 1): position, then the basis rows as Bullet stores them.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct BasisTransform {
+    pub position: Vec3,
+    pub basis_row_major: [f32; 9],
+}
+
 impl Transform {
     fn compose(self, other: Self) -> Self {
         Self {
@@ -535,8 +544,10 @@ impl Solver {
                 let target = binding
                     .applied_body_target
                     .lerp(binding.last_body_target, factor);
+                // Motion state only, as PMX Editor does: the step moves the body there
+                // and derives its linear and angular velocity from the change.
                 self.world
-                    .set_rigidbody_transform(
+                    .set_rigidbody_motion_state_transform(
                         self.bodies[body_index],
                         BulletTransform {
                             position: target.position.scaled_array(self.world_scale),
@@ -553,6 +564,61 @@ impl Solver {
             if binding.mode == 0 && binding.has_bone {
                 binding.applied_body_target = binding.last_body_target;
             }
+        }
+        Ok(())
+    }
+
+    /// What PMX Editor's SetData1 does to a bone-following body: its motion state
+    /// becomes the matrix as it is given, and the next step derives the velocity.
+    /// Simulated bodies are left alone. The targets `step` interpolates are not
+    /// touched; a caller of this entry advances with `step_raw`.
+    fn set_body_target_basis(&mut self, index: usize, target: BasisTransform) -> Result<(), String> {
+        let binding = self
+            .bindings
+            .get(index)
+            .ok_or_else(|| format!("rigid body {} is out of range", index))?;
+        if binding.mode != 0 {
+            return Ok(());
+        }
+        let handle = self.bodies[index];
+        self.world
+            .set_rigidbody_motion_state_matrix(
+                handle,
+                mmd_anim_physics_bullet::MatrixTransform {
+                    position: target.position.scaled_array(self.world_scale),
+                    basis_row_major: target.basis_row_major,
+                },
+            )
+            .map_err(|error| error.to_string())
+    }
+
+    /// One `stepSimulation(dt, max_substeps, 1/60)` call, nothing written before it.
+    fn step_raw(&mut self, dt: f32, max_substeps: u32) -> Result<(), String> {
+        if !dt.is_finite() || dt < 0.0 {
+            return Err("delta time must be non-negative and finite".to_owned());
+        }
+        self.world
+            .step_with_fixed_substep(dt, max_substeps.clamp(1, 32) as i32, 1.0 / 60.0)
+            .map_err(|error| error.to_string())
+    }
+
+    fn basis_transforms(&self, output: &mut [BasisTransform]) -> Result<(), String> {
+        if output.len() < self.bodies.len() {
+            return Err("output basis transform buffer is too small".to_owned());
+        }
+        for (target, handle) in output.iter_mut().zip(&self.bodies) {
+            let value = self
+                .world
+                .rigidbody_matrix(*handle)
+                .map_err(|error| error.to_string())?;
+            *target = BasisTransform {
+                position: Vec3 {
+                    x: value.position[0] / self.world_scale,
+                    y: value.position[1] / self.world_scale,
+                    z: value.position[2] / self.world_scale,
+                },
+                basis_row_major: value.basis_row_major,
+            };
         }
         Ok(())
     }
@@ -1037,6 +1103,65 @@ pub unsafe extern "C" fn mmd_solver_step(handle: *mut c_void, dt: f32, substeps:
 #[unsafe(no_mangle)]
 /// # Safety
 ///
+/// `handle` must be a live handle returned by `mmd_solver_create`.
+pub unsafe extern "C" fn mmd_solver_step_raw(
+    handle: *mut c_void,
+    dt: f32,
+    max_substeps: u32,
+) -> i32 {
+    ffi_guard(0, || {
+        let Some(solver) = (unsafe { (handle as *mut Solver).as_mut() }) else {
+            return 0;
+        };
+        solver.step_raw(dt, max_substeps).is_ok() as i32
+    })
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+///
+/// `handle` must be a live handle returned by `mmd_solver_create`.
+pub unsafe extern "C" fn mmd_solver_set_body_target_basis(
+    handle: *mut c_void,
+    index: u32,
+    target: BasisTransform,
+) -> i32 {
+    ffi_guard(0, || {
+        let Some(solver) = (unsafe { (handle as *mut Solver).as_mut() }) else {
+            return 0;
+        };
+        solver.set_body_target_basis(index as usize, target).is_ok() as i32
+    })
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+///
+/// `handle` must be a live handle returned by `mmd_solver_create`, and `output` must reference
+/// writable storage for at least `capacity` transforms.
+pub unsafe extern "C" fn mmd_solver_get_basis_transforms(
+    handle: *mut c_void,
+    output: *mut BasisTransform,
+    capacity: u32,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some(solver) = (unsafe { (handle as *mut Solver).as_ref() }) else {
+            return 0;
+        };
+        if output.is_null() || capacity < solver.bodies.len() as u32 {
+            return 0;
+        }
+        let result = unsafe { slice::from_raw_parts_mut(output, solver.bodies.len()) };
+        if solver.basis_transforms(result).is_err() {
+            return 0;
+        }
+        solver.bodies.len() as u32
+    })
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+///
 /// `handle` must be a live handle returned by `mmd_solver_create`, and `output` must reference
 /// writable storage for at least `capacity` transforms.
 pub unsafe extern "C" fn mmd_solver_get_transforms(
@@ -1256,6 +1381,47 @@ mod tests {
         solver_two.transforms(&mut output_two).unwrap();
         solver_ten.transforms(&mut output_ten).unwrap();
         assert!((output_two[0].position.z - output_ten[0].position.z).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn bone_following_body_carries_the_velocity_of_its_target() {
+        let anchor = BodyDesc {
+            mode: 0,
+            shape: 0,
+            has_bone: 1,
+            size: Vec3 {
+                x: 0.2,
+                y: 0.2,
+                z: 0.2,
+            },
+            collision_mask: u16::MAX as u32,
+            ..BodyDesc::default()
+        };
+        let mut solver = Solver::new_with_world_scale(&[anchor], &[], 1.0).unwrap();
+        for step in 1..=3 {
+            solver
+                .set_bone_target(
+                    0,
+                    Transform {
+                        position: Vec3 {
+                            x: 0.25 * step as f32,
+                            y: 0.0,
+                            z: 0.0,
+                        },
+                        rotation: Quat::default(),
+                    },
+                )
+                .unwrap();
+            solver.step(1.0 / 60.0, 10).unwrap();
+        }
+        let state = solver.world.rigidbody_states().unwrap()[0];
+        // 0.25 units in one 60 Hz step.
+        assert!((state.linear_velocity[0] - 15.0).abs() < 1.0e-3);
+        assert!(state.linear_velocity[1].abs() < 1.0e-6);
+        assert!(state.linear_velocity[2].abs() < 1.0e-6);
+        let mut output = [Transform::default(); 1];
+        solver.transforms(&mut output).unwrap();
+        assert!((output[0].position.x - 0.75).abs() < 1.0e-6);
     }
 
     #[test]

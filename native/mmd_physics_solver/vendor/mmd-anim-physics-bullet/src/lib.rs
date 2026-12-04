@@ -17,7 +17,8 @@ mod test_support;
 
 #[cfg(feature = "native")]
 pub use native::{
-    BulletError, BulletWorld, ConstraintHandle, ContactPoint, RigidBodyDesc, RigidBodyHandle,
+    BulletError, BulletWorld, ConstraintHandle, ContactPoint, MatrixTransform, RigidBodyDesc,
+    RigidBodyHandle,
     RigidBodyShape, RigidBodyState, SixDofSpringJointDesc, Transform,
     quaternion_rotation_yaw_pitch_roll,
 };

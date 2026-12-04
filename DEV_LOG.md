@@ -1,5 +1,29 @@
 # Development Log
 
+## 2026-12-03 - v1.0.4-dev PMX 编辑器目标：解算核心对 PmxNLib 逐位通过；骨骼求值器换回 VC9
+
+- 目的：用户批准下载两套旧编译器后，把骨骼求值器换回 MMD 自己用的 VC9，并开始对齐 PMX 编辑器。这一条做到解算核心（L1）：给定同样的刚体、Joint 和跟骨刚体的矩阵序列，插件的 PMX 目标 DLL 与 PMX 编辑器 0.2.5.4 的物理库每一步逐位相同。
+- 工具链（都解包在 `D:\Tools\mmd-station-toolchains`，安装包留在其 `_downloads` 下）：
+  - VC9：`VCForPython27.msi`，87,891,968 字节。微软自己的下载地址已返回 404，取自互联网档案馆对该地址 2021-01-06 的存档；SHA256 `070474DB76A2E625513A5835DF4595DF9324D820F9CC97EAB2A596DCBC2F5CBF`，微软数字签名有效。`msiexec /a` 解包到 `vc9`，`cl 15.00.30729.01`。
+  - VS2013 RTM：`VS2013_RTM_DskExp_ENU.iso`（Visual Studio Express 2013 桌面版），828,051,456 字节，取自 `download.microsoft.com`；SHA256 `1403F579199948E7C9D4046E17D1EB173CAD64A23E59208CF078437FB278F376`。只把其中四个带有效微软签名的 MSI（`vc_compilerCore86`、`vc_compilerCore86res`、`vc_LibraryDesktopX64`、`vc_librarycore86`）用 `msiexec /a` 解包到 `vs2013rtm`，没有运行安装程序；`cl 18.00.21005.1`，正是构建脚本锁定的版本。
+- 骨骼求值器：`build.ps1` 与 `build_md.ps1` 改回 VC9，默认从工具链目录取。重建后的 `mmd_bone_solver.dll` SHA256 `F8284CF67E025AC3C82B0E34D573DD81E6CE290C682F8D22E4781F50B6625978`。两份 MMD 轨迹上的结果与上一条的 VC10 构建相同（264 / 361、93 / 361）。同一份源码两种编译器逐位比较：整帧 601 次、半帧步 801 次、`evaluate_before_physics` 200 次全部相同，2000 个随机小数时刻里 9 次不同。
+- PMX 编辑器的对照怎么取：`tests/tools/capture_pmxeditor_trace.ps1` 把编辑器的 `PmxNLib.dll`（和它用到的 `SlimDX.dll`）加载进自己的进程，照 `PmxEditor.TransformPhysics` 的做法驱动：刚体与 Joint 按 `WriteBody` / `WriteJoint` 的格式写入（旋转经 `Quaternion.RotationYawPitchRoll(Y, X, Z)`），`SetObjects`，读回初始矩阵，走 `SetObject` 自带的一步；之后每拍给每个跟骨刚体「初始矩阵 × 骨骼变换」（`SetData1`），`Step(1)` 一次或两次，读回全部刚体的矩阵（`GetData1`）。调用顺序与数据格式是从 `PmxEditorLib.dll`、`PmxEditorCore.dll` 的 IL 读出来的（变形视图每拍：写跟骨刚体 → 步进，显示帧率低于 60 时再步进一次 → 拉回跑远的刚体 → 回写骨骼 → 把 2 型刚体贴回骨骼）。
+- 录制时出过一次事故：起初借编辑器自己的 `PmxS` 读模型，它对这个模型会弹「読み込み中にエラーが発生しました」的确认框（文件里有一个不能解码的字符串），弹在了用户桌面上，而且挂住进程。现在脚本自己解析 PMX，不加载编辑器的界面库；`capture_pmxeditor_trace.py` 把它放到一个独立的、不显示的桌面上运行，超时会打印那个桌面上的窗口文字再结束进程。
+- 实测（Rossi Ver1.0，339 刚体、471 Joint、44 个跟骨刚体；`tests/pmx_editor_core_parity.py`，纯 Python，把 PMX 的原始数值直接交给 DLL，世界缩放为 1）：
+  - 之前发布的 `mmd_physics_solver_abi6.dll` 是现用 MSVC 构建的。用 VS2013 RTM 重建后：创建 339 / 339 逐位相同，`SetObject` 的那一步 339 / 339。
+  - 跟骨刚体一动就全错：第一拍起 295 个动态刚体全部不同，最大差 1.9。原因是写法不同。把写入拆成 8 个开关（世界变换、插值变换、运动状态、速度清零、插值速度清零、受力清零、激活、更新 AABB）穷举：凡是写运动状态、不写插值变换的组合都逐位相同（同时写世界变换又更新 AABB 的在第 15 步分叉）。也就是 PmxNLib 对跟骨刚体只写运动状态，速度由 Bullet 在下一步算出，和 MMD 一样；插件原来是整体传送，速度恒为 0。
+  - 改成只写运动状态后，三段轨迹全部通过，每一步 339 个刚体的 12 个 float 逐位相同：摆动 241 步、每拍两步的摆动 361 步、静止 301 步。
+  - 单刚体对照：阻尼 0、0.5、0.999、1.0 以及线阻尼 0.1 配角阻尼 2.0，7 步逐位相同，所以角阻尼大于 1 在核心里也一致。
+- 没有对上的是输入，不是核心：同一个模型经 mmd_tools 导入 Blender（0.08）后由插件建世界，创建时只有 205 / 339 逐位相同（其余差 4e-7 以内），第一步起就有可见差异。已确认的一个来源：Blender 刚体的角阻尼上限是 1，而这个 PMX 里有 128 个刚体的角阻尼在 1.125 到 2.0 之间，导入时被截断。PMX 目标不像 MMD 目标那样从源 PMX 取数值。这一块没有动。
+- 改动：
+  - `native/mmd_physics_solver`：胶水层新增 `get_rigidbody_matrix`、`set_rigidbody_motion_state_matrix`、`set_rigidbody_motion_state_transform`；Rust 新增 `set_body_target_basis`（只对跟骨刚体，写运动状态矩阵）、`step_raw`、`basis_transforms` 及对应导出 `mmd_solver_set_body_target_basis`、`mmd_solver_step_raw`、`mmd_solver_get_basis_transforms`（与 MMD 目标同名同签名）；`step` 对跟骨刚体改为只写运动状态。原生测试 15 / 15，新增一条（跟骨刚体的线速度等于位移除以步长）。`build.ps1` 默认从工具链目录取 VS2013 RTM。
+  - 重建：`mmd_physics_solver_abi6.dll` SHA256 `8474CE1B91528A5E84274BD03F7AC24F257FA07E6A199581C7221EE8B92FD273`。
+  - 测试与工具：`tests/tools/capture_pmxeditor_trace.ps1`、`tests/tools/capture_pmxeditor_trace.py`、`tests/tools/pmx_physics.py`（不依赖 Blender 的 PMX 刚体 / Joint 读取）、`tests/pmx_editor_core_parity.py`。轨迹与报告在 `_archive/parity-oracles/pmxeditor0254-rossi-20261203/`（不入 Git）。
+  - 界面：PMX Editor 目标的说明改为「按 PMX Editor 0.2.5.4 的物理库构建的 DLL；解算核心已用其逐步结果逐位验证」，翻译表同步。
+- 行为变化：PMX Editor 目标的预览与烘焙结果会变，跟骨刚体带上了速度，挂在上面的链条跟得更紧。默认目标（MMD 本体）不受影响。
+- 验证：PMX 目标原生测试 15 / 15；`pmx_editor_core_parity` 三段轨迹 241 / 241、361 / 361、301 / 301；`mmd_bone_evaluator_parity` 两份 MMD 轨迹结果不变；4.4.3 / 5.2.1 默认自包含矩阵 64 / 64；真实资产 19 项 38 / 38（这次机器空闲，上一条里受负载影响的计时项也都通过）；`mmd_pose_source_parity` 与 `mmd_raw_continuous_parity` 在两个版本上通过；离线 pytest 29 / 29，`i18n_blender_smoke` 在默认矩阵内通过。Blender 4.5 本机没有，未测。
+- 未做（PMX 编辑器这边剩下的都在宿主一侧）：变形视图每拍的节奏（目标一拍写一次，然后走一步或两步；插件是把目标在子步之间插值）、拉回跑远的刚体（`PullFarBodys`，距离 2）、2 型刚体贴回骨骼（`FitBodyToBone`）、复位的语义（`SetData1` 作用在动态刚体上、`SetData1C`、`NormalizeJoint`）、导入时被 Blender 改掉的数值、第二个模型、x86 的 PmxNLib。未打包、未 push。
+
 ## 2026-12-03 - v1.0.4-dev MMD 姿态来源：物理直接用 MMD 自己的姿态，按 1/60 秒求值
 
 - 目的：上一条量出，剩下的偏差来自姿态而不是解算核心（Blender 的 IK 与 MMD 不同，44 个跟骨刚体里 17 个在整帧上就差 0.005 以上），而且把 Blender 的半帧求值接进去并不能改善。这一条把物理的姿态输入换成 MMD 自己的算法：解算设置里新增「姿态来源」，默认仍是「Blender 求值」，另一项「MMD 原生求值」由原生骨骼求值器直接读源 PMX 与 VMD。
@@ -712,8 +736,3 @@
 - MMD 查看器骨骼 Tab 的“补全并标准化 MMD 骨骼名称”区域新增 `AI翻译勾选骨骼日文名` 与共用设置图标。操作读取勾选骨骼当前 `mmd_bone.name_j` 的名称主体并复用 Morph / 材质 AI 的同一份全局 `AddonPreferences`、基础地址、API Key、模型和 OpenAI-compatible 请求实现；骨骼专用 Prompt 不让模型生成左右标记，由本地规则统一落地，避免三套命名约定互相冲突。
 - 输入中的 `左` / `右` 前缀、`.L/.R`、`_L/_R` 与英文 `Left/Right` 前后缀都会先解析为骨骼侧向。翻译后 MMD 日文区域改为仅保留 `左` / `右` 前缀的英文主体（如 `左UpperArm`），MMD 英文名使用 `_L/_R`（如 `UpperArm_L`），Blender 骨骼名使用 `.L/.R`（如 `UpperArm.L`）；无侧向骨骼三处均使用同一英文主体。英文主体上限为 14 字符，确保追加侧向后最终名称仍不超过 16 字符。
 - Blender 骨骼批量改名在写入前检查重复名、未选骨骼冲突与顶点组冲突，再通过临时名完成交换安全的两阶段重命名。该路径沿用 mmd_tools `Model.renameBone`，同步显示枠与顶点组；Bone Morph 等基于 Bone ID 的引用继续指向改名后的骨骼。Blender 4.4.3 回归以模拟 API 验证 `左上臂` 与 `袖子A1.R` 生成三套目标名称，同时确认两个网格顶点组、两个 Bone Morph 引用和查看器勾选状态均保持正确。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
-
-## 2026-08-28 - V0.1.8 MMD 查看器材质 AI 翻译
-
-- MMD 查看器材质 Tab 的名称同步区域新增 `AI翻译勾选材质日文名` 与相邻设置图标。操作按查看器列表顺序收集已勾选且不重复的材质，读取 `mmd_material.name_j`，将翻译结果写回 `mmd_material.name_e`；空日文名不会用 Blender 材质名代替，而是明确跳过并在结果中报告。未勾选材质或全部为空时取消且不改名。
-- 材质翻译直接复用 Morph AI 的同一份全局 `AddonPreferences`、OpenAI-compatible 请求、JSON 整批校验、16 字符上限、紧凑 PascalCase、符号保留以及 `_L/_R/_Up/_Down` 方向后缀规范；材质页设置图标打开的也是同一个全局设置弹窗，因此两处不需要重复填写。Blender 4.4.3 回归以模拟 API 验证两个已勾选材质从 MMD 日文名读取并回填 MMD 英文名，不发送真实网络请求。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。

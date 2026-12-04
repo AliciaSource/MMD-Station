@@ -155,6 +155,12 @@ impl SixDofSpringJointDesc {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MatrixTransform {
+    pub position: [f32; 3],
+    pub basis_row_major: [f32; 9],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
     pub position: [f32; 3],
     pub rotation_xyzw: [f32; 4],
@@ -422,6 +428,58 @@ impl BulletWorld {
         })
     }
 
+    pub fn rigidbody_matrix(
+        &self,
+        handle: RigidBodyHandle,
+    ) -> Result<MatrixTransform, BulletError> {
+        let mut position = [0.0; 3];
+        let mut basis_row_major = [0.0; 9];
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_get_rigidbody_matrix(
+                self.raw.as_ptr(),
+                handle.0,
+                position.as_mut_ptr(),
+                basis_row_major.as_mut_ptr(),
+            )
+        })?;
+        Ok(MatrixTransform {
+            position,
+            basis_row_major,
+        })
+    }
+
+    /// Only the motion state: the next step moves the body there and derives its
+    /// velocity from the change, which is how PMX Editor moves a bone-following body.
+    pub fn set_rigidbody_motion_state_matrix(
+        &mut self,
+        handle: RigidBodyHandle,
+        transform: MatrixTransform,
+    ) -> Result<(), BulletError> {
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_set_rigidbody_motion_state_matrix(
+                self.raw.as_ptr(),
+                handle.0,
+                transform.position.as_ptr(),
+                transform.basis_row_major.as_ptr(),
+            )
+        })
+    }
+
+    pub fn set_rigidbody_motion_state_transform(
+        &mut self,
+        handle: RigidBodyHandle,
+        transform: Transform,
+    ) -> Result<(), BulletError> {
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_set_rigidbody_motion_state_transform(
+                self.raw.as_ptr(),
+                handle.0,
+                transform.position.as_ptr(),
+                transform.rotation_xyzw.as_ptr(),
+            )
+        })
+    }
+
     pub fn set_rigidbody_position(
         &mut self,
         handle: RigidBodyHandle,
@@ -624,6 +682,24 @@ mod ffi {
             out_rotation_xyzw: *mut f32,
         ) -> i32;
         pub fn mmd_anim_bullet_world_set_rigidbody_transform(
+            world: *mut World,
+            index: i32,
+            position: *const f32,
+            rotation_xyzw: *const f32,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_get_rigidbody_matrix(
+            world: *const World,
+            index: i32,
+            out_position: *mut f32,
+            out_basis_row_major: *mut f32,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_set_rigidbody_motion_state_matrix(
+            world: *mut World,
+            index: i32,
+            position: *const f32,
+            basis_row_major: *const f32,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_set_rigidbody_motion_state_transform(
             world: *mut World,
             index: i32,
             position: *const f32,

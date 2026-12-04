@@ -415,7 +415,7 @@ ENGLISH = {
     '使用 mmd_tools 导入 VMD 运动': 'Import VMD motion using mmd_tools',
     '使用 mmd_tools 导入 VPD 姿态': 'Import VPD posture using mmd_tools',
     '使用两个勾选刚体创建 Joint；查看器活动项作为刚体 B，另一个作为刚体 A': 'Create a Joint using two ticked rigid bodies; the viewer active item as rigid body B and the other as rigid body A',
-    '按 PmxNLib 2.5 的行为实现的 DLL；尚未与原程序逐位对照': 'A DLL implementing PMXNLib 2.5 behavior; not yet compared bit for bit with the original',
+    '按 PMX Editor 0.2.5.4 的物理库构建的 DLL；解算核心已用其逐步结果逐位验证': 'A DLL built for the physics library of PMX Editor 0.2.5.4; its solver core is verified bit for bit against that library step by step',
     '使用已有刚体按直接父子骨骼创建 Joint': 'Use an existing rigid body to create a Joint based on direct parent-child bones',
     '按 MikuMikuDance 9.32 x64 构建的 DLL；解算核心已用其播放轨迹逐位验证': 'A DLL built for MikuMikuDance 9.32 x64; its solver core is verified bit for bit against recorded playbacks',
     '使用插件内 C++ DLL 直接读取原始 PMX/VMD 并驱动原 mmd_tools 骨架': 'Use the C++ DLL in the plug-in to directly read the original PMX/VMD and drive the original mmd_tools skeleton',

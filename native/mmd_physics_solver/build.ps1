@@ -13,7 +13,11 @@ $projectRoot = Split-Path (Split-Path $crateRoot -Parent) -Parent
 $destination = Join-Path $projectRoot "mmd_station\physics_preview\bin\win_amd64"
 
 if (-not $V120Bin) {
-    $visualStudio120 = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio 12.0"
+    # Unpacked from the Visual Studio Express 2013 for Windows Desktop RTM image,
+    # outside %TEMP% and without an installation.
+    $toolchainRoot = $env:MMD_TOOLCHAIN_ROOT
+    if (-not $toolchainRoot) { $toolchainRoot = Join-Path $env:LOCALAPPDATA "mmd-station-toolchains" }
+    $visualStudio120 = Join-Path $toolchainRoot "vs2013rtm\Program Files\Microsoft Visual Studio 12.0"
     $V120Bin = Join-Path $visualStudio120 "VC\bin\x86_amd64"
     $V120Include = Join-Path $visualStudio120 "VC\include"
     $V120Lib = Join-Path $visualStudio120 "VC\lib\amd64"

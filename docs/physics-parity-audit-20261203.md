@@ -173,3 +173,21 @@ PMX 对 PmxNLib 只有日志记载【记】：历史日志（`git show 249193a:D
 - 仍然不同的：右高跟鞋二级 IK（65 步，中位 6e-8，最大 0.010）、腿 D 骨与「足+」（各 7–13 步，最大 0.001）。原因未查。
 - 第二份轨迹的逐步结果差得多：361 步里 93 步全部逐位相同（整帧 0 / 181，半帧 93 / 180）。除了上面说的 34 个偏一位的半帧步，物理骨下面的两个跟骨刚体在全部 180 个整帧步上都不同（第一份只有 3 步），偏差 95 分位 0.00015、最大 0.056。把回灌改成早一步或晚一步都解释不了，原因未查。两份轨迹出自同一套抓取脚本。
 - 以上逐步数字由 `tests/mmd_bone_evaluator_parity.py` 给出（不需要 Blender）：`python tests/mmd_bone_evaluator_parity.py --trace <mmd_trace.bin> --model <pmx> --motion <vmd>`。
+
+### PMX 编辑器（PmxNLib）解算核心与工具链（同日）
+
+- 对照对象：`D:\MMD\PE\PE0254\Lib\System\x64\PmxNLib.dll`（PMX Editor 0.2.5.4）。物理类是 `PmxPhysicsClass.PmxPhysics`（内部类，对 `PmxEditorLib`、`VmdViewLib` 可见），编辑器通过 `PmxEditor.TransformPhysics` 使用它。
+- 编辑器的用法（IL 读出）：`ReconstructPhysics` 建 `PmxPhysics(-262243776)` 并设重力（方向 × 强度 × 10，默认强度 9.81）；`SetObject` 写刚体 65 字节、Joint 109 字节一条的缓冲并 `SetObjects`，读回初始矩阵，最后 `Step(1)`；变形视图每拍 `SetBodyTransform(只对 0 型)` → `Step(1)`，显示帧率低于 60 时再 `Step(1)` → `PullFarBodys` → `UpdateBoneTransform` → `FitBodyToBone`。
+- 录制工具与重放测试：`tests/tools/capture_pmxeditor_trace.py`（独立桌面）+ `.ps1`，`tests/pmx_editor_core_parity.py`。
+
+| 轨迹（Rossi Ver1.0，339 刚体 / 471 Joint） | 步数 | 全部 339 个刚体逐位相同的步数 |
+|---|---:|---:|
+| 跟骨刚体整体摆动，每拍一步 | 241 | 241 |
+| 同上，每拍两步（编辑器低于 60 帧显示时的节奏） | 361 | 361 |
+| 静止 | 301 | 301 |
+
+- 判定是每个刚体的 3×3 基与原点共 12 个 float32 逐位相等，不经过四元数。
+- 通过的条件：DLL 用 VS2013 RTM（`cl 18.00.21005.1`，`/fp:fast /GL`，同版链接器 LTCG）构建；数值直接取自 PMX 文件；跟骨刚体只写运动状态。按原先的整体传送写法，第一拍起 295 个动态刚体全部不同。
+- 经 Blender 导入后的输入与文件不同（创建时 205 / 339 逐位相同；角阻尼被 Blender 截到 1），所以这里证明的是核心，不是「Blender 里看到的等于 PMX 编辑器里看到的」。
+- 骨骼求值器换回 VC9（`cl 15.00.30729.01`）：对 MMD 轨迹的结果不变；VC9 与 VC10 两种构建在 1602 次整帧 / 半帧求值上逐位相同，2000 个随机小数时刻里 9 次不同。
+- 安装包来源与哈希见 DEV_LOG 同日条目。

@@ -13,7 +13,11 @@
 - C ABI v6 在 Rust 内持有 bind offset、0/1/2 类型语义、Joint 两侧局部 frame、刚体动态状态快照与修复引导；
 - 0 型在 step 前跟随骨骼，1 型输出完整物理骨骼变换，2 型输出物理旋转与层级传播前的动画骨骼位置，不把动态刚体反向瞬移到动画姿态。最终 2 型父子链位置由 host adapter 按父到子顺序传播动画局部偏移，以复刻 MMD 更新父骨后立即更新子变换的行为。
 
-构建：
+对 PMX Editor 的逐位对照：`tests/tools/capture_pmxeditor_trace.py` 让 PMX Editor 0.2.5.4 的 `PmxNLib.dll` 按编辑器自己的调用方式跑一段物理并逐步记录，`tests/pmx_editor_core_parity.py` 把 PMX 文件的原始数值交给本 DLL 重放。Rossi（339 刚体、471 Joint）的三段轨迹共 903 步，每一步全部刚体的基与原点逐位相同。条件是用下面的固定编译器构建。
+
+跟骨刚体的驱动：PMX Editor 的 `SetData1` 对 0 型刚体只写运动状态，线速度与角速度由 Bullet 在下一步从位移算出。`step` 与 `mmd_solver_set_body_target_basis` 都按这个方式写；`mmd_solver_step_raw` 是不写任何目标的一次 `stepSimulation`，`mmd_solver_get_basis_transforms` 返回求解空间里的原始矩阵。
+
+构建（固定 VS2013 RTM，`cl 18.00.21005.1`；默认从 `%MMD_TOOLCHAIN_ROOT%\vs2013rtm` 取，没有该变量时是 `%LOCALAPPDATA%\mmd-station-toolchains`）：
 
 ```powershell
 .\build.ps1

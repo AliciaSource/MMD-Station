@@ -518,6 +518,83 @@ mmd_anim_bullet_status mmd_anim_bullet_world_set_rigidbody_transform(
     return MMD_ANIM_BULLET_OK;
 }
 
+mmd_anim_bullet_status mmd_anim_bullet_world_get_rigidbody_matrix(
+    const mmd_anim_bullet_world *world,
+    int32_t index,
+    float out_position[3],
+    float out_basis_row_major[9]) {
+    if (!world || !out_position || !out_basis_row_major) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "world or output buffer is null");
+    }
+    if (index < 0 || static_cast<size_t>(index) >= world->rigidbodies.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "rigidbody index out of range");
+    }
+    const auto &entry = world->rigidbodies[static_cast<size_t>(index)];
+    const btTransform &transform = entry.body->getWorldTransform();
+    const btVector3 origin = transform.getOrigin();
+    const btMatrix3x3 &basis = transform.getBasis();
+    out_position[0] = origin.x();
+    out_position[1] = origin.y();
+    out_position[2] = origin.z();
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            out_basis_row_major[row * 3 + column] = basis[row][column];
+        }
+    }
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
+// What PMX Editor's setBodyTransform does to a bone-following body: only the motion
+// state is written. The next step moves the body there and derives its velocity
+// from the change; the broadphase is updated by that step, not here.
+mmd_anim_bullet_status mmd_anim_bullet_world_set_rigidbody_motion_state_matrix(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    const float position[3],
+    const float basis_row_major[9]) {
+    if (!world || !position || !basis_row_major) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "world or input buffer is null");
+    }
+    if (index < 0 || static_cast<size_t>(index) >= world->rigidbodies.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "rigidbody index out of range");
+    }
+    auto &entry = world->rigidbodies[static_cast<size_t>(index)];
+    if (entry.motion_state) {
+        btMatrix3x3 basis(
+            basis_row_major[0], basis_row_major[1], basis_row_major[2],
+            basis_row_major[3], basis_row_major[4], basis_row_major[5],
+            basis_row_major[6], basis_row_major[7], basis_row_major[8]);
+        entry.motion_state->setWorldTransform(
+            btTransform(basis, btVector3(position[0], position[1], position[2])));
+    }
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
+mmd_anim_bullet_status mmd_anim_bullet_world_set_rigidbody_motion_state_transform(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    const float position[3],
+    const float rotation_xyzw[4]) {
+    if (!world || !position || !rotation_xyzw) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "world or input buffer is null");
+    }
+    if (index < 0 || static_cast<size_t>(index) >= world->rigidbodies.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "rigidbody index out of range");
+    }
+    auto &entry = world->rigidbodies[static_cast<size_t>(index)];
+    if (entry.motion_state) {
+        btTransform transform;
+        transform.setIdentity();
+        transform.setOrigin(btVector3(position[0], position[1], position[2]));
+        transform.setRotation(btQuaternion(rotation_xyzw[0], rotation_xyzw[1], rotation_xyzw[2], rotation_xyzw[3]));
+        entry.motion_state->setWorldTransform(transform);
+    }
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
 mmd_anim_bullet_status mmd_anim_bullet_world_set_rigidbody_position(
     mmd_anim_bullet_world *world,
     int32_t index,
