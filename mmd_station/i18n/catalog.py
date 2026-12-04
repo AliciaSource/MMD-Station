@@ -1,6 +1,14 @@
 """Generated English catalog for the existing Chinese MMD Station msgids."""
 
 ENGLISH = {
+    "驱动方式": "Drive",
+    "PMX Editor 物理 DLL 按谁的方式建立世界和推进；切换前需停止全部物理预览": "Whose way the PMX Editor physics DLL builds its world and advances; stop every physics preview before switching",
+    "刚体按预览开始时所在的位置绑定骨骼，跟骨刚体的目标在子步之间插值；与此前版本一致": "Rigid bodies are bound to their bones where they are when the preview starts, and the targets of bone-following bodies are interpolated between substeps; as in earlier versions",
+    "PMX Editor 动作视图": "PMX Editor Motion View",
+    "按此刻导出的 PMX 的数值与顺序建立刚体和 Joint，刚体绑定骨骼的静置姿态；复位、每帧步数、拉回跑远的刚体都照 PMX Editor 0.2.5.4 的动作视图执行，用于与 PMX Editor 核对": "Rigid bodies and joints are built from the values and order of the PMX exported now, each body bound to its bone's rest pose; the reset, the steps per frame and the pulling back of far bodies follow the motion view of PMX Editor 0.2.5.4. For checking against PMX Editor",
+    "PMX Editor 的默认重力是 9.81，本面板默认 9.8": "PMX Editor's default gravity is 9.81; this panel's is 9.8",
+    "按 PMX Editor 的方式放置刚体失败": "Failed to place a rigid body the PMX Editor way",
+    "清除刚体运动状态失败": "Failed to clear a rigid body's motion state",
     "姿态来源": "Pose Source",
     "物理从哪里读取骨骼姿态；切换前需停止全部物理预览": "Where physics reads the bone poses from; stop every physics preview before switching",
     "Blender 求值": "Blender Evaluation",

@@ -465,6 +465,32 @@ impl BulletWorld {
         })
     }
 
+    /// PMX Editor's setBodyTransform for a body of any kind: motion state and world
+    /// transform take the matrix; with `stop` the velocities become zero.
+    pub fn place_rigidbody_matrix(
+        &mut self,
+        handle: RigidBodyHandle,
+        transform: MatrixTransform,
+        stop: bool,
+    ) -> Result<(), BulletError> {
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_place_rigidbody_matrix(
+                self.raw.as_ptr(),
+                handle.0,
+                transform.position.as_ptr(),
+                transform.basis_row_major.as_ptr(),
+                i32::from(stop),
+            )
+        })
+    }
+
+    /// PMX Editor's clearBodyForces: velocities, interpolation state and forces reset.
+    pub fn clear_rigidbody_motion(&mut self, handle: RigidBodyHandle) -> Result<(), BulletError> {
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_clear_rigidbody_motion(self.raw.as_ptr(), handle.0)
+        })
+    }
+
     pub fn set_rigidbody_motion_state_transform(
         &mut self,
         handle: RigidBodyHandle,
@@ -699,6 +725,14 @@ mod ffi {
             position: *const f32,
             basis_row_major: *const f32,
         ) -> i32;
+        pub fn mmd_anim_bullet_world_place_rigidbody_matrix(
+            world: *mut World,
+            index: i32,
+            position: *const f32,
+            basis_row_major: *const f32,
+            stop: i32,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_clear_rigidbody_motion(world: *mut World, index: i32) -> i32;
         pub fn mmd_anim_bullet_world_set_rigidbody_motion_state_transform(
             world: *mut World,
             index: i32,

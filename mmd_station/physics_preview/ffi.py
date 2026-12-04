@@ -195,6 +195,16 @@ class SolverLibrary:
                 BasisTransform,
             )
             dll.mmd_solver_reset_body_basis.restype = ctypes.c_int32
+        if hasattr(dll, "mmd_solver_place_body_basis"):
+            dll.mmd_solver_place_body_basis.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_uint32,
+                BasisTransform,
+                ctypes.c_uint32,
+            )
+            dll.mmd_solver_place_body_basis.restype = ctypes.c_int32
+            dll.mmd_solver_clear_body_motion.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+            dll.mmd_solver_clear_body_motion.restype = ctypes.c_int32
         if hasattr(dll, "mmd_solver_set_body_target_transform"):
             dll.mmd_solver_set_body_target_transform.argtypes = (
                 ctypes.c_void_p,
@@ -480,6 +490,21 @@ class Solver:
             raise RuntimeError("当前物理 DLL 不提供刚体复位接口")
         if not dll.mmd_solver_reset_body_basis(self.handle, index, target):
             raise RuntimeError("复位 MMD 刚体失败")
+
+    def place_body_matrix(self, index, target, stop):
+        """PMX Editor's SetData1 (``stop``) / SetData1b: a body of any mode takes the
+        BasisTransform as its motion state and world transform; with ``stop`` its
+        velocities become zero."""
+        if not self.library.dll.mmd_solver_place_body_basis(
+            self.handle, index, target, 1 if stop else 0
+        ):
+            raise RuntimeError("按 PMX Editor 的方式放置刚体失败")
+
+    def clear_body_motion(self, index):
+        """PMX Editor's SetData1C(index, true): velocities, interpolation state and
+        forces of a body cleared."""
+        if not self.library.dll.mmd_solver_clear_body_motion(self.handle, index):
+            raise RuntimeError("清除刚体运动状态失败")
 
     def set_body_target_transform(self, index, position, rotation):
         target = Transform(Vec3.from_value(position), Quat(*map(float, rotation)))

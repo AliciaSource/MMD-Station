@@ -402,6 +402,23 @@ def register_settings(cls):
         ),
         default="MMD",
     )
+    annotations["preview_pmx_drive"] = EnumProperty(
+        name="驱动方式",
+        description="PMX Editor 物理 DLL 按谁的方式建立世界和推进；切换前需停止全部物理预览",
+        items=(
+            (
+                "STATION",
+                "MMD Station",
+                "刚体按预览开始时所在的位置绑定骨骼，跟骨刚体的目标在子步之间插值；与此前版本一致",
+            ),
+            (
+                "EDITOR",
+                "PMX Editor 动作视图",
+                "按此刻导出的 PMX 的数值与顺序建立刚体和 Joint，刚体绑定骨骼的静置姿态；复位、每帧步数、拉回跑远的刚体都照 PMX Editor 0.2.5.4 的动作视图执行，用于与 PMX Editor 核对",
+            ),
+        ),
+        default="STATION",
+    )
     annotations["preview_substeps"] = IntProperty(
         name="最大追帧步数",
         description="对应 MMD/Bullet 的 maxSubSteps；物理固定为 60 Hz，正常 60 FPS 下该值不会改变弹簧响应",
@@ -629,6 +646,11 @@ def draw_preview(layout, settings):
         source_row.prop(settings, "preview_pose_source")
         if settings.preview_pose_source == "MMD":
             body.label(text="物理只读取源 PMX 与 VMD，不读取 Blender 里对骨骼的改动", icon="INFO")
+        drive_row = body.row()
+        drive_row.enabled = not running_any and settings.preview_solver_target == "PMX"
+        drive_row.prop(settings, "preview_pmx_drive")
+        if settings.preview_solver_target == "PMX" and settings.preview_pmx_drive == "EDITOR":
+            body.label(text="PMX Editor 的默认重力是 9.81，本面板默认 9.8", icon="INFO")
         row = body.row(align=True)
         row.prop(settings, "preview_frequency")
         row.prop(settings, "preview_substeps")

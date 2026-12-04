@@ -595,6 +595,61 @@ mmd_anim_bullet_status mmd_anim_bullet_world_set_rigidbody_motion_state_transfor
     return MMD_ANIM_BULLET_OK;
 }
 
+// PMX Editor's setBodyTransform(index, matrix, stop), for a body of any kind: the
+// motion state takes the matrix, the body's world transform is read back from the
+// motion state, and with `stop` the linear and angular velocity become zero. The
+// interpolation transform, the forces and the broadphase are left as they are.
+mmd_anim_bullet_status mmd_anim_bullet_world_place_rigidbody_matrix(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    const float position[3],
+    const float basis_row_major[9],
+    int32_t stop) {
+    if (!world || !position || !basis_row_major) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "world or input buffer is null");
+    }
+    if (index < 0 || static_cast<size_t>(index) >= world->rigidbodies.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "rigidbody index out of range");
+    }
+    auto &entry = world->rigidbodies[static_cast<size_t>(index)];
+    btMatrix3x3 basis(
+        basis_row_major[0], basis_row_major[1], basis_row_major[2],
+        basis_row_major[3], basis_row_major[4], basis_row_major[5],
+        basis_row_major[6], basis_row_major[7], basis_row_major[8]);
+    entry.motion_state->setWorldTransform(
+        btTransform(basis, btVector3(position[0], position[1], position[2])));
+    entry.body->setMotionState(entry.motion_state.get());
+    if (stop) {
+        entry.body->setLinearVelocity(btVector3(0.0f, 0.0f, 0.0f));
+        entry.body->setAngularVelocity(btVector3(0.0f, 0.0f, 0.0f));
+    }
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
+// PMX Editor's clearBodyForces(index, true): velocities and interpolation velocities
+// zero, the interpolation transform takes the world transform, forces cleared.
+mmd_anim_bullet_status mmd_anim_bullet_world_clear_rigidbody_motion(
+    mmd_anim_bullet_world *world,
+    int32_t index) {
+    if (!world) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "world is null");
+    }
+    if (index < 0 || static_cast<size_t>(index) >= world->rigidbodies.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "rigidbody index out of range");
+    }
+    btRigidBody *body = world->rigidbodies[static_cast<size_t>(index)].body.get();
+    const btVector3 zero(0.0f, 0.0f, 0.0f);
+    body->setLinearVelocity(zero);
+    body->setAngularVelocity(zero);
+    body->setInterpolationLinearVelocity(zero);
+    body->setInterpolationAngularVelocity(zero);
+    body->setInterpolationWorldTransform(body->getWorldTransform());
+    body->clearForces();
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
 mmd_anim_bullet_status mmd_anim_bullet_world_set_rigidbody_position(
     mmd_anim_bullet_world *world,
     int32_t index,

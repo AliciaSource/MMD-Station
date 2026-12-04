@@ -27,7 +27,7 @@ from .ffi import (
     pmx_euler_to_blender_quaternion,
     transform_to_components,
 )
-from . import mmd_pose_source, pose_math
+from . import mmd_pose_source, pmx_editor_host, pmx_export, pose_math
 from .pose_pipeline import PoseInputAdapter, PoseView
 from .presentation_proxy import PhysicsPresentationProxy
 from .time_driver import PreviewDeadlineScheduler, PreviewTimeDriver
@@ -177,6 +177,26 @@ def _authored_object_world_matrix(obj, cache=None):
         )
     cache[obj] = matrix.copy()
     return matrix
+
+
+def _object_channels(obj):
+    """An object's own transform values, exactly as stored."""
+    return (
+        obj.location.copy(),
+        obj.rotation_euler.copy(),
+        obj.rotation_quaternion.copy(),
+        tuple(obj.rotation_axis_angle),
+        obj.scale.copy(),
+    )
+
+
+def _restore_object_channels(obj, channels):
+    location, euler, quaternion, axis_angle, scale = channels
+    obj.location = location
+    obj.rotation_euler = euler
+    obj.rotation_quaternion = quaternion
+    obj.rotation_axis_angle = axis_angle
+    obj.scale = scale
 
 
 def _physics_alignment_source_action(armature):
@@ -880,6 +900,13 @@ class PreviewSession:
         self.root_name = root.name
         self.preview_scope = settings.preview_scope
         self.solver_target = settings.preview_solver_target
+        # The PMX-target solver driven the way PMX Editor drives its own
+        # (pmx_editor_host), on the values a PMX exported now would hold.
+        self.editor_drive = (
+            self.solver_target == "PMX"
+            and getattr(settings, "preview_pmx_drive", "STATION") == "EDITOR"
+        )
+        self.editor_model = None
         self.fast_display = (
             getattr(settings, "preview_display_mode", "BLENDER") == "FAST"
             if fast_display is None
@@ -918,6 +945,9 @@ class PreviewSession:
         self.saved_joint_matrices = {
             joint.name: joint.matrix_world.copy() for joint in all_joints
         }
+        self.saved_object_channels = {
+            obj.name: _object_channels(obj) for obj in (*all_rigids, *all_joints)
+        }
         if settings.preview_scope == "CURRENT_PROXY":
             proxy = settings.physics_proxy
             if proxy is None:
@@ -940,6 +970,9 @@ class PreviewSession:
             joint_objects = all_joints
         if not self.rigids:
             raise RuntimeError("所选 MMD 模型没有可预览的刚体")
+        if self.editor_drive:
+            self.rigids = pmx_export.export_order(self.rigids)
+            joint_objects = pmx_export.export_order(joint_objects)
         self.rigid_names = [rigid.name for rigid in self.rigids]
         self.dynamic_rigid_count = sum(
             int(rigid.mmd_rigid.type) != 0 for rigid in self.rigids
@@ -970,6 +1003,10 @@ class PreviewSession:
             joint_descs = []
             joint_source_eulers = []
             self.joints = []
+            if self.editor_drive:
+                # The file holds every joint, in the exporter's order.
+                self.joints = list(joint_objects)
+                joint_objects = ()
             for joint in joint_objects:
                 desc = _joint_desc(
                     joint,
@@ -982,18 +1019,21 @@ class PreviewSession:
                     joint_source_eulers.append(_pmx_source_euler(joint))
                     self.joints.append(joint)
             self.joint_names = [joint.name for joint in self.joints]
-            self.body_descs = [
-                _body_desc(
-                    obj,
-                    self.armature,
-                    self.import_scale,
-                    library=self.library,
-                )
-                for obj in self.rigids
-            ]
-            self.joint_descs = joint_descs
-            self.body_source_eulers = [_pmx_source_euler(obj) for obj in self.rigids]
-            self.joint_source_eulers = joint_source_eulers
+            if self.editor_drive:
+                self._build_editor_descriptors()
+            else:
+                self.body_descs = [
+                    _body_desc(
+                        obj,
+                        self.armature,
+                        self.import_scale,
+                        library=self.library,
+                    )
+                    for obj in self.rigids
+                ]
+                self.joint_descs = joint_descs
+                self.body_source_eulers = [_pmx_source_euler(obj) for obj in self.rigids]
+                self.joint_source_eulers = joint_source_eulers
             self.source_pmx_path = None
             self.source_rigid_indices = (None,) * len(self.rigids)
             source_physics = (
@@ -1035,7 +1075,11 @@ class PreviewSession:
             pose_bone = self.armature.pose.bones.get(bone_name) if bone_name else None
             if pose_bone is None:
                 continue
-            bone_world = self.armature.matrix_world @ pose_bone.matrix
+            if self.editor_drive:
+                # PMX Editor binds a body to its bone in the rest pose.
+                bone_world = self.saved_armature_matrix @ pose_bone.bone.matrix_local
+            else:
+                bone_world = self.armature.matrix_world @ pose_bone.matrix
             self.bone_offsets[index] = bone_world.inverted_safe() @ rigid.matrix_world
             if int(rigid.mmd_rigid.type) != 0:
                 self.saved_basis[bone_name] = self.saved_pose_basis[bone_name].copy()
@@ -1071,6 +1115,91 @@ class PreviewSession:
             except Exception:
                 self._abort_start()
                 raise
+
+    def _build_editor_descriptors(self):
+        """Bodies and joints as the PMX exported now holds them, each body bound to
+        its bone's rest pose, and the model PMX Editor's sequence acts on."""
+        scale = 1.0 / self.import_scale
+        body_indices = {obj: index for index, obj in enumerate(self.rigids)}
+        body_values = [pmx_export.rigid_values(obj, scale) for obj in self.rigids]
+        joint_values = [
+            pmx_export.joint_values(obj, scale, body_indices) for obj in self.joints
+        ]
+        pose_bones = self.armature.pose.bones
+        self.body_descs = []
+        for obj, values in zip(self.rigids, body_values):
+            bone_name = obj.mmd_rigid.bone
+            pose_bone = pose_bones.get(bone_name) if bone_name else None
+            rest = (
+                None
+                if pose_bone is None
+                else _pmx_native_matrix_transform(
+                    self.saved_armature_matrix @ pose_bone.bone.matrix_local,
+                    self.import_scale,
+                    library=self.library,
+                )
+            )
+            self.body_descs.append(pmx_export.body_desc(values, rest, self.library))
+        self.joint_descs = [
+            pmx_export.joint_desc(values, len(body_values), self.library)
+            for values in joint_values
+        ]
+        self.body_source_eulers = [_pmx_source_euler(obj) for obj in self.rigids]
+        self.joint_source_eulers = [_pmx_source_euler(obj) for obj in self.joints]
+        self.editor_model = pmx_editor_host.EditorModel(
+            [values["mode"] for values in body_values],
+            pmx_editor_host.locked_joints(
+                [values["position"] for values in body_values],
+                [
+                    (
+                        values["kind"], values["body_a"], values["body_b"],
+                        values["position"], values["linear_lower"], values["linear_upper"],
+                    )
+                    for values in joint_values
+                ],
+            ),
+        )
+
+    def _refresh_editor_bindings(self, layout):
+        """Per body: the bone whose transform places it, and that bone's rest."""
+        # A body without a bone goes with the bone the file lists first.
+        fallback = layout.index.get(pmx_export.first_bone_name(self.armature), 0)
+        indices = [
+            fallback if pose_bone is None else layout.index[pose_bone.name]
+            for pose_bone in self.rigid_pose_bones
+        ]
+        bones = self.armature.data.bones
+        start = pose_math.from_blender_matrix(self.saved_armature_matrix)
+        rest_world = np.array(
+            [
+                start @ pose_math.from_blender_matrix(bones[layout.names[index]].matrix_local)
+                for index in indices
+            ],
+            dtype=np.float64,
+        ).reshape(-1, 4, 4)
+        self._editor_bone_indices = np.asarray(indices, dtype=np.int64)
+        self._editor_rest_world_inverse = np.linalg.inv(rest_world)
+        self._editor_to_solver, self._editor_from_solver = pmx_editor_host.solver_basis(
+            self.import_scale
+        )
+
+    def _fill_editor_targets(self, pose_matrices=None):
+        """Where PMX Editor puts each body for a pose: skin * initial."""
+        if pose_matrices is None:
+            pose_matrices = pose_math.read_pose_matrices(self.armature.pose.bones)
+        model = self.editor_model
+        pmx_editor_host.placed_rows(
+            model.initial_rows,
+            pmx_editor_host.skins(
+                pose_matrices,
+                self._editor_bone_indices,
+                pose_math.from_blender_matrix(self.armature.matrix_world),
+                self._editor_rest_world_inverse,
+                self._editor_to_solver,
+                self._editor_from_solver,
+            ),
+            model.target_rows,
+        )
 
     def _abort_start(self):
         """Undo what __init__ changed in the scene before it gives up."""
@@ -1121,14 +1250,19 @@ class PreviewSession:
             pose_bones.foreach_get(name, buffer)
         for rigid in _rigid_objects(self.root):
             self.saved_rigid_matrices[rigid.name] = rigid.matrix_world.copy()
+            self.saved_object_channels[rigid.name] = _object_channels(rigid)
         for joint in _joint_objects(self.root):
             self.saved_joint_matrices[joint.name] = joint.matrix_world.copy()
+            self.saved_object_channels[joint.name] = _object_channels(joint)
         for name in self.saved_basis:
             self.saved_basis[name] = self.saved_pose_basis[name].copy()
         for index in self.bone_offsets:
             pose_bone = pose_bones.get(self.rigids[index].mmd_rigid.bone)
             if pose_bone is not None:
-                bone_world = self.armature.matrix_world @ pose_bone.matrix
+                if self.editor_drive:
+                    bone_world = self.saved_armature_matrix @ pose_bone.bone.matrix_local
+                else:
+                    bone_world = self.armature.matrix_world @ pose_bone.matrix
                 self.bone_offsets[index] = (
                     bone_world.inverted_safe() @ self.rigids[index].matrix_world
                 )
@@ -1247,6 +1381,8 @@ class PreviewSession:
             ],
             dtype=np.int64,
         )
+        if self.editor_drive:
+            self._refresh_editor_bindings(layout)
         if hasattr(self, "pose_input"):
             self.pose_input.refresh_bindings()
 
@@ -1299,6 +1435,11 @@ class PreviewSession:
         )
 
     def _submit_pose_targets(self, pose_matrices=None, kinematic_only=False):
+        if self.editor_drive:
+            # Once a frame, before its steps, as PMX Editor does.
+            self._fill_editor_targets(pose_matrices)
+            self.editor_model.place_static(self.solver)
+            return ()
         if pose_matrices is None:
             pose_matrices = pose_math.read_pose_matrices(self.armature.pose.bones)
         rows = pose_matrices[self._target_bone_indices]
@@ -1386,6 +1527,9 @@ class PreviewSession:
         return changed
 
     def rebuild_descriptors(self):
+        if self.editor_drive:
+            self._build_editor_descriptors()
+            return
         body_indices = {obj: index for index, obj in enumerate(self.rigids)}
         self.body_descs = [
             _body_desc(
@@ -1461,14 +1605,20 @@ class PreviewSession:
                 pose_bone = self.armature.pose.bones.get(name)
                 if pose_bone is not None:
                     pose_bone.matrix_basis = matrix_basis
-        for name, matrix_world in self.saved_rigid_matrices.items():
-            rigid = bpy.data.objects.get(name)
-            if rigid is not None:
-                rigid.matrix_world = root_delta @ matrix_world
-        for name, matrix_world in self.saved_joint_matrices.items():
-            joint = bpy.data.objects.get(name)
-            if joint is not None:
-                joint.matrix_world = root_delta @ matrix_world
+        # A world matrix written back comes out of Blender a rounding away from what
+        # was written. While the model has not been moved, the objects get their own
+        # values back instead, so that running a preview leaves them, and a PMX
+        # exported from them, exactly as they were.
+        root_unmoved = self.root.matrix_world == self.saved_root_matrix
+        for saved_matrices in (self.saved_rigid_matrices, self.saved_joint_matrices):
+            for name, matrix_world in saved_matrices.items():
+                obj = bpy.data.objects.get(name)
+                if obj is None:
+                    continue
+                if root_unmoved:
+                    _restore_object_channels(obj, self.saved_object_channels[name])
+                else:
+                    obj.matrix_world = root_delta @ matrix_world
         _update_view_layer()
 
     def reset_solver(self, preserve_pose=False):
@@ -1793,6 +1943,11 @@ class PreviewWorld:
         self.mmd_sources = ()
         # Simulated time not yet spent on whole 1/60 s steps (MMD pose source).
         self.mmd_time_bank = 0.0
+        # The models PMX Editor's sequence acts on, when the world is driven its way;
+        # like mmd_sources, collected on the main thread and read by the step worker.
+        self.editor_models = ()
+        self.editor_time_bank = 0.0
+        self.editor_max_steps = pmx_editor_host.MAX_SUBSTEPS
 
     def add(self, session):
         self.sessions.append(session)
@@ -1804,6 +1959,11 @@ class PreviewWorld:
             self._discard_pending_step()
             self.mmd_sources = tuple(
                 source for source in self.mmd_sources if source is not session.pose_source
+            )
+        if session.editor_model is not None:
+            self._discard_pending_step()
+            self.editor_models = tuple(
+                model for model in self.editor_models if model is not session.editor_model
             )
         self.sessions.remove(session)
         session.world = None
@@ -1823,6 +1983,9 @@ class PreviewWorld:
             return False
         if self.mmd_sources:
             return mmd_pose_source.advance(self, step_seconds)
+        if self.editor_models:
+            self.editor_max_steps = max(int(substeps), 1)
+            return pmx_editor_host.advance(self, step_seconds)
         self.solver.step(step_seconds, substeps)
         return True
 
@@ -1878,6 +2041,21 @@ class PreviewWorld:
         )
         if self.mmd_sources:
             mmd_pose_source.restart(self)
+        self.editor_models = tuple(
+            session.editor_model
+            for session in self.sessions
+            if session.editor_model is not None
+        )
+        if self.editor_models:
+            # PMX Editor: the model is set up, then the playback starts with a reset
+            # on the pose it starts from.
+            for session in self.sessions:
+                session.editor_model.bind(solver, session.body_offset)
+            pmx_editor_host.set_up(solver)
+            for session in self.sessions:
+                session._fill_editor_targets()
+            pmx_editor_host.reset(solver, self.editor_models)
+            self.editor_time_bank = 0.0
         self.time_driver.reset()
         self.pending_step_seconds = None
         self.generation += 1
@@ -1894,6 +2072,9 @@ class PreviewWorld:
             return False
         if self.mmd_sources:
             return mmd_pose_source.advance(self, step_seconds)
+        if self.editor_models:
+            self.editor_max_steps = max(int(substeps), 1)
+            return pmx_editor_host.advance(self, step_seconds)
         self.solver.step(step_seconds, substeps)
         return True
 

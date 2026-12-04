@@ -8,6 +8,11 @@ process is ended.
 
     python tests/tools/capture_pmxeditor_trace.py --editor <PE folder> --model <pmx> \
         --output <trace> [--ticks 240] [--steps-per-tick 1] [--gravity 9.8] [--still]
+    python tests/tools/capture_pmxeditor_trace.py --editor <PE folder> --model <pmx> \
+        --output <trace> --drive <drive file> [--gravity 9.8]
+
+With --drive the matrices of the drive file are replayed the way the editor's motion
+view plays: its reset, then every tick with PullFarBodys (see the .ps1).
 """
 
 import argparse
@@ -65,6 +70,7 @@ def main():
     parser.add_argument("--steps-per-tick", type=int, default=1)
     parser.add_argument("--gravity", type=float, default=9.8)
     parser.add_argument("--still", action="store_true", help="keep the bone-following bodies where they are")
+    parser.add_argument("--drive", help="matrices to replay the way the editor's motion view plays")
     parser.add_argument("--timeout", type=int, default=600)
     arguments = parser.parse_args()
 
@@ -84,6 +90,8 @@ def main():
     ]
     if arguments.still:
         command.append("-Still")
+    if arguments.drive:
+        command += ["-Drive", str(Path(arguments.drive).resolve())]
     process = subprocess.Popen(
         command, startupinfo=startup, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
     )

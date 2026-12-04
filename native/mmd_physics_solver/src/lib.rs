@@ -592,6 +592,43 @@ impl Solver {
             .map_err(|error| error.to_string())
     }
 
+    /// PMX Editor's SetData1 (`stop`) / SetData1b for a body of any mode: the motion
+    /// state and the world transform take the matrix as it is given; with `stop` the
+    /// linear and angular velocity become zero. Nothing else is touched.
+    fn place_body_basis(
+        &mut self,
+        index: usize,
+        target: BasisTransform,
+        stop: bool,
+    ) -> Result<(), String> {
+        let handle = *self
+            .bodies
+            .get(index)
+            .ok_or_else(|| format!("rigid body {} is out of range", index))?;
+        self.world
+            .place_rigidbody_matrix(
+                handle,
+                mmd_anim_physics_bullet::MatrixTransform {
+                    position: target.position.scaled_array(self.world_scale),
+                    basis_row_major: target.basis_row_major,
+                },
+                stop,
+            )
+            .map_err(|error| error.to_string())
+    }
+
+    /// PMX Editor's SetData1C(index, true): velocities and interpolation velocities
+    /// zero, the interpolation transform takes the world transform, forces cleared.
+    fn clear_body_motion(&mut self, index: usize) -> Result<(), String> {
+        let handle = *self
+            .bodies
+            .get(index)
+            .ok_or_else(|| format!("rigid body {} is out of range", index))?;
+        self.world
+            .clear_rigidbody_motion(handle)
+            .map_err(|error| error.to_string())
+    }
+
     /// One `stepSimulation(dt, max_substeps, 1/60)` call, nothing written before it.
     fn step_raw(&mut self, dt: f32, max_substeps: u32) -> Result<(), String> {
         if !dt.is_finite() || dt < 0.0 {
@@ -1137,6 +1174,39 @@ pub unsafe extern "C" fn mmd_solver_set_body_target_basis(
 #[unsafe(no_mangle)]
 /// # Safety
 ///
+/// `handle` must be a live handle returned by `mmd_solver_create`.
+pub unsafe extern "C" fn mmd_solver_place_body_basis(
+    handle: *mut c_void,
+    index: u32,
+    target: BasisTransform,
+    stop: u32,
+) -> i32 {
+    ffi_guard(0, || {
+        let Some(solver) = (unsafe { (handle as *mut Solver).as_mut() }) else {
+            return 0;
+        };
+        solver
+            .place_body_basis(index as usize, target, stop != 0)
+            .is_ok() as i32
+    })
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+///
+/// `handle` must be a live handle returned by `mmd_solver_create`.
+pub unsafe extern "C" fn mmd_solver_clear_body_motion(handle: *mut c_void, index: u32) -> i32 {
+    ffi_guard(0, || {
+        let Some(solver) = (unsafe { (handle as *mut Solver).as_mut() }) else {
+            return 0;
+        };
+        solver.clear_body_motion(index as usize).is_ok() as i32
+    })
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+///
 /// `handle` must be a live handle returned by `mmd_solver_create`, and `output` must reference
 /// writable storage for at least `capacity` transforms.
 pub unsafe extern "C" fn mmd_solver_get_basis_transforms(
@@ -1422,6 +1492,66 @@ mod tests {
         let mut output = [Transform::default(); 1];
         solver.transforms(&mut output).unwrap();
         assert!((output[0].position.x - 0.75).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn placed_body_takes_the_matrix_and_stops() {
+        let falling = BodyDesc {
+            mode: 1,
+            shape: 0,
+            // High above the ground plane.
+            transform: Transform {
+                position: Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 20.0,
+                },
+                rotation: Quat::default(),
+            },
+            size: Vec3 {
+                x: 0.2,
+                y: 0.2,
+                z: 0.2,
+            },
+            mass: 1.0,
+            collision_mask: u16::MAX as u32,
+            ..BodyDesc::default()
+        };
+        let mut solver = Solver::new_with_world_scale(&[falling], &[], 1.0).unwrap();
+        solver
+            .set_gravity(Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: -9.8,
+            })
+            .unwrap();
+        for _ in 0..5 {
+            solver.step_raw(1.0 / 60.0, 10).unwrap();
+        }
+        assert!(solver.world.rigidbody_states().unwrap()[0].linear_velocity[1] < -1.0);
+        let target = BasisTransform {
+            position: Vec3 {
+                x: 1.5,
+                y: 2.5,
+                z: -3.5,
+            },
+            basis_row_major: [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        };
+        // SetData1b: moved, still falling.
+        solver.place_body_basis(0, target, false).unwrap();
+        let mut output = [BasisTransform::default(); 1];
+        solver.basis_transforms(&mut output).unwrap();
+        assert_eq!(output[0].position.array(), [1.5, 2.5, -3.5]);
+        assert_eq!(output[0].basis_row_major, target.basis_row_major);
+        assert!(solver.world.rigidbody_states().unwrap()[0].linear_velocity[1] < -1.0);
+        // SetData1: moved and stopped.
+        solver.place_body_basis(0, target, true).unwrap();
+        let state = solver.world.rigidbody_states().unwrap()[0];
+        assert_eq!(state.linear_velocity, [0.0, 0.0, 0.0]);
+        assert_eq!(state.angular_velocity, [0.0, 0.0, 0.0]);
+        solver.clear_body_motion(0).unwrap();
+        solver.basis_transforms(&mut output).unwrap();
+        assert_eq!(output[0].position.array(), [1.5, 2.5, -3.5]);
     }
 
     #[test]
