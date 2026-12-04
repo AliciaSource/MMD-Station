@@ -1,4 +1,4 @@
-"""PMX Editor drive: self-contained regression on a generated PMX and VMD.
+"""PMX Editor target: self-contained regression on a generated PMX and VMD.
 
 A hanging chain: a bone-following body at the top, two simulated links below it and
 a bone-following body under the last link. PMX Editor itself is not needed here
@@ -13,7 +13,7 @@ it); what is checked is the wiring around the sequence:
   one at 60 fps, each its own call;
 * a model that jumps away has its bodies pulled back to within their joints' reach;
 * the same inputs give the same bits, and a bake walks the same steps;
-* the other drive and the other DLL are left as they were.
+* the MMD DLL does not take this path.
 """
 
 import math
@@ -127,7 +127,6 @@ settings = scene.surface_proxy_creator
 settings.mmd_root = root
 settings.preview_scope = "MODEL"
 settings.preview_solver_target = "PMX"
-settings.preview_pmx_drive = "EDITOR"
 settings.preview_gravity = (0.0, 0.0, -9.8)
 settings.preview_substeps = 10
 settings.preview_frequency = 60
@@ -315,19 +314,15 @@ for frame in (3, LAST):
 assert bpy.ops.surface_proxy.clear_mmd_physics_bake() == {"FINISHED"}
 assert armature.animation_data.action is action
 
-# The other drive and the other DLL do not take this path.
-settings.preview_pmx_drive = "STATION"
+# The MMD DLL does not take this path.
+settings.preview_solver_target = "MMD"
 session = start(FIRST_FRAME)
-assert session.editor_model is None and session.world.editor_models == ()
+assert session.editor_model is None and not session.editor_drive
+assert session.world.editor_models == ()
 session.prepare_step()
 session.world.pending_step_seconds = 1.0 / 30.0
 assert session.world.step()
 assert calls == [], calls
-runtime.stop_preview(root)
-settings.preview_pmx_drive = "EDITOR"
-settings.preview_solver_target = "MMD"
-session = start(FIRST_FRAME)
-assert session.editor_model is None and not session.editor_drive
 runtime.stop_preview(root)
 
 ffi.Solver.step_raw = original_step_raw

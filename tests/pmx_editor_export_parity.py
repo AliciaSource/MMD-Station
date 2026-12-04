@@ -1,9 +1,8 @@
-"""PMX Editor drive through Blender, against the PMX exported from that scene.
+"""PMX Editor target through Blender, against the PMX exported from that scene.
 
 A model is imported, a motion is put on it, and the scene is exported with mmd_tools:
 that file is what PMX Editor would be shown. The physics preview then runs with the
-PMX Editor DLL in the "PMX Editor motion view" drive, started on the first frame
-and advanced one frame at a time. What it gives the solver is recorded: where it
+PMX Editor DLL, started on the first frame and advanced one frame at a time. What it gives the solver is recorded: where it
 puts every body at the reset, where it puts the bone-following bodies every frame.
 
 The recorded matrices go, unchanged, to PMX Editor's own physics library
@@ -118,7 +117,6 @@ settings = scene.surface_proxy_creator
 settings.mmd_root = root
 settings.preview_scope = "MODEL"
 settings.preview_solver_target = "PMX"
-settings.preview_pmx_drive = "EDITOR"
 settings.preview_gravity = (0.0, 0.0, -GRAVITY)
 settings.preview_substeps = 10
 settings.preview_frequency = 60

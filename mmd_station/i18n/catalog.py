@@ -1,11 +1,7 @@
 """Generated English catalog for the existing Chinese MMD Station msgids."""
 
 ENGLISH = {
-    "驱动方式": "Drive",
-    "PMX Editor 物理 DLL 按谁的方式建立世界和推进；切换前需停止全部物理预览": "Whose way the PMX Editor physics DLL builds its world and advances; stop every physics preview before switching",
-    "刚体按预览开始时所在的位置绑定骨骼，跟骨刚体的目标在子步之间插值；与此前版本一致": "Rigid bodies are bound to their bones where they are when the preview starts, and the targets of bone-following bodies are interpolated between substeps; as in earlier versions",
-    "PMX Editor 动作视图": "PMX Editor Motion View",
-    "按此刻导出的 PMX 的数值与顺序建立刚体和 Joint，刚体绑定骨骼的静置姿态；复位、每帧步数、拉回跑远的刚体都照 PMX Editor 0.2.5.4 的动作视图执行，用于与 PMX Editor 核对": "Rigid bodies and joints are built from the values and order of the PMX exported now, each body bound to its bone's rest pose; the reset, the steps per frame and the pulling back of far bodies follow the motion view of PMX Editor 0.2.5.4. For checking against PMX Editor",
+    "按 PMX Editor 0.2.5.4 的物理库构建的 DLL，并照它的动作视图驱动：刚体与 Joint 取此刻导出的 PMX 的数值，刚体绑定骨骼的静置姿态；同样的骨骼姿态下结果已与它逐位验证": "A DLL built to match PMX Editor 0.2.5.4's physics library and driven the way its motion view drives it: rigid bodies and joints take the values of the PMX exported now, each body bound to its bone's rest pose. With the same bone poses the results are verified against it bit for bit",
     "PMX Editor 的默认重力是 9.81，本面板默认 9.8": "PMX Editor's default gravity is 9.81; this panel's is 9.8",
     "按 PMX Editor 的方式放置刚体失败": "Failed to place a rigid body the PMX Editor way",
     "清除刚体运动状态失败": "Failed to clear a rigid body's motion state",
@@ -423,7 +419,6 @@ ENGLISH = {
     '使用 mmd_tools 导入 VMD 运动': 'Import VMD motion using mmd_tools',
     '使用 mmd_tools 导入 VPD 姿态': 'Import VPD posture using mmd_tools',
     '使用两个勾选刚体创建 Joint；查看器活动项作为刚体 B，另一个作为刚体 A': 'Create a Joint using two ticked rigid bodies; the viewer active item as rigid body B and the other as rigid body A',
-    '按 PMX Editor 0.2.5.4 的物理库构建的 DLL；解算核心已用其逐步结果逐位验证': 'A DLL built for the physics library of PMX Editor 0.2.5.4; its solver core is verified bit for bit against that library step by step',
     '使用已有刚体按直接父子骨骼创建 Joint': 'Use an existing rigid body to create a Joint based on direct parent-child bones',
     '按 MikuMikuDance 9.32 x64 构建的 DLL；解算核心已用其播放轨迹逐位验证': 'A DLL built for MikuMikuDance 9.32 x64; its solver core is verified bit for bit against recorded playbacks',
     '使用插件内 C++ DLL 直接读取原始 PMX/VMD 并驱动原 mmd_tools 骨架': 'Use the C++ DLL in the plug-in to directly read the original PMX/VMD and drive the original mmd_tools skeleton',

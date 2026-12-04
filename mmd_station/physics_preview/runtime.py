@@ -900,12 +900,9 @@ class PreviewSession:
         self.root_name = root.name
         self.preview_scope = settings.preview_scope
         self.solver_target = settings.preview_solver_target
-        # The PMX-target solver driven the way PMX Editor drives its own
+        # The PMX Editor DLL is driven the way PMX Editor drives its own
         # (pmx_editor_host), on the values a PMX exported now would hold.
-        self.editor_drive = (
-            self.solver_target == "PMX"
-            and getattr(settings, "preview_pmx_drive", "STATION") == "EDITOR"
-        )
+        self.editor_drive = self.solver_target == "PMX"
         self.editor_model = None
         self.fast_display = (
             getattr(settings, "preview_display_mode", "BLENDER") == "FAST"

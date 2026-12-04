@@ -69,7 +69,8 @@ def context_hash(root, source_action, session, settings):
     _hash_value(digest, source_action.get("mmd_station_action_uid", ""))
     _hash_value(digest, session.solver_target)
     if getattr(session, "editor_drive", False):
-        # Another world and another sequence than the default drive's.
+        # Checkpoints written before the PMX Editor DLL was driven the editor's way
+        # belong to another world and another sequence.
         _hash_value(digest, "pmx-editor-drive")
     _hash_value(digest, session.import_scale)
     _hash_value(digest, tuple(float(value) for value in settings.preview_gravity))

@@ -19,7 +19,7 @@
 
 PMX Editor 对任意刚体的另外两个操作按 `PmxNLib.dll` 的机器码实现：`mmd_solver_place_body_basis`（`SetData1` / `SetData1b`：运动状态和世界变换取给定矩阵，前者再把线速度、角速度清零；插值变换、受力、broadphase 都不动）与 `mmd_solver_clear_body_motion`（`SetData1C(index, true)`：速度与插值速度清零、插值变换取世界变换、受力清零）。编辑器的 `Step(n)` 是一次 `stepSimulation(n × dt, 10, dt)`，`dt` 是单精度的 1/60，用 `mmd_solver_step_raw` 表达；`NormalizeJoint` 只拿单位变换重算 Joint 缓存的坐标系，下一步求解前 Bullet 会按刚体重算，所以没有对应入口。
 
-宿主一侧的顺序（建模型后的一步、复位、每帧的步数、拉回跑远的刚体）在 `mmd_station/physics_preview/pmx_editor_host.py`。`tests/pmx_editor_host_parity.py` 把同一批矩阵分别交给 `PmxNLib.dll` 和本 DLL，按编辑器动作视图的顺序各跑一遍，逐位比较。
+宿主一侧的顺序（建模型后的一步、复位、每帧的步数、拉回跑远的刚体）在 `mmd_station/physics_preview/pmx_editor_host.py`，插件对本 DLL 只用这一种驱动：`place_body_basis`、`clear_body_motion`、`step_raw`，骨骼结果仍读 `get_bone_transforms`。`mmd_solver_step` 与 `mmd_solver_set_bone_target`（目标在子步之间插值的旧驱动）还留在接口里，现在只有原生测试在用。`tests/pmx_editor_host_parity.py` 把同一批矩阵分别交给 `PmxNLib.dll` 和本 DLL，按编辑器动作视图的顺序各跑一遍，逐位比较。
 
 构建（固定 VS2013 RTM，`cl 18.00.21005.1`；默认从 `%MMD_TOOLCHAIN_ROOT%\vs2013rtm` 取，没有该变量时是 `%LOCALAPPDATA%\mmd-station-toolchains`）：
 
