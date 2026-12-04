@@ -96,8 +96,10 @@ static Quat qslerp(Quat a, Quat b, float t) {
     volatile float distance=1.0f-c*c;
     if(distance==0.0f)return a;
     const float edge=0.99999898672103881836f;
-    if(c>edge)c=edge;
-    else if(c<-edge)c=-edge;
+    // MikuMikuDance clamps only a dot product outside [-1, 1]; values between the
+    // edge and 1 go through acos as they are.
+    if(c>1.0f)c=edge;
+    else if(c<-1.0f)c=-edge;
     float angle=acosf(c);
     if(c<0.0f&&angle>1.57079601287841796875f){
         c=-c;
@@ -362,13 +364,13 @@ static void solve_ik(Solver&s,float frame){
 static void write_output(Solver&s,float*out){
     for(size_t i=0;i<s.bones.size();i++){Mat4 exported=s.world[i];Vec3 p=transform_point(s.bones[i].position,s.world[i]);exported.m[12]=p.x;exported.m[13]=p.y;exported.m[14]=p.z;memcpy(out+i*16,exported.m,64);}
 }
-static void evaluate(Solver&s,float frame,float*out,int forced_passes);
+static void evaluate(Solver&s,float frame,float*out,int forced_passes,bool follow_previous);
 static void evaluate_after_physics(Solver&s,float*out){
     bool had_physical=false;for(size_t i=0;i<s.physical_active.size();i++)if(s.physical_active[i]){had_physical=true;break;}
     derive_external_parameters(s);
     for(size_t i=0;i<s.bones.size();i++)if(s.external_active[i]){s.physical_pos[i]=s.pos[i];s.physical_rot[i]=s.rot[i];s.physical_active[i]=1;}
     std::fill(s.external_active.begin(),s.external_active.end(),0);std::fill(s.external_rigid_active.begin(),s.external_rigid_active.end(),0);
-    if(had_physical)write_output(s,out);else evaluate(s,s.last_frame,out,4);
+    if(had_physical)write_output(s,out);else evaluate(s,s.last_frame,out,4,false);
 }
 static void apply_live_inputs(Solver&s){
     for(size_t oi=0;oi<s.order.size();oi++){
@@ -377,8 +379,10 @@ static void apply_live_inputs(Solver&s){
         Quat q;load_d3dx();g_d3dx_qfrom_matrix(&q,&local);Mat4 pivoted=mmul(translation(b.position),local);pivoted=mmul(pivoted,translation(v3(-b.position.x,-b.position.y,-b.position.z)));s.rot[i]=q;s.pos[i]=v3(pivoted.m[12],pivoted.m[13],pivoted.m[14]);
     }
 }
-static void evaluate(Solver&s,float frame,float*out,int forced_passes=0){
-    bool continuing=s.has_evaluated&&frame==s.last_frame+1.0f;std::vector<Quat>prior=s.ikrot;
+// follow_previous: the evaluation continues from the previous one whatever the distance in
+// time, the way MikuMikuDance evaluates once per physics step (1/60 s).
+static void evaluate(Solver&s,float frame,float*out,int forced_passes=0,bool follow_previous=false){
+    bool continuing=s.has_evaluated&&(follow_previous||frame==s.last_frame+1.0f);std::vector<Quat>prior=s.ikrot;
     size_t n=s.bones.size();for(size_t i=0;i<n;i++){s.pos[i]=v3(0,0,0);s.rot[i]=q4(0,0,0,1);s.ikrot[i]=continuing&&s.bones[i].level>0?prior[i]:q4(0,0,0,1);s.ik_applied[i]=0;}
     for(std::map<std::wstring,std::vector<BoneKey> >::iterator it=s.bone_tracks.begin();it!=s.bone_tracks.end();++it){std::map<std::wstring,int>::iterator bi=s.bone_map.find(it->first);if(bi!=s.bone_map.end())sample_bone(it->second,frame,s.pos[bi->second],s.rot[bi->second]);}
     if(s.live_mode)apply_live_inputs(s);
@@ -387,7 +391,7 @@ static void evaluate(Solver&s,float frame,float*out,int forced_passes=0){
     bool external=has_external_pose(s);int passes=forced_passes?forced_passes:(continuing?1:4);for(int pass=0;pass<passes;pass++){if(pass>0){std::vector<Quat>seed=s.ikrot;for(size_t j=0;j<n;j++){s.ikrot[j]=s.bones[j].level>0?seed[j]:q4(0,0,0,1);s.ik_applied[j]=0;}}update_world(s);if(external){derive_external_parameters(s);update_world_with_external(s);}solve_ik(s,frame);}for(size_t i=0;i<n;i++)if(s.bones[i].append_source==(int)i){Quat result=s.ik_applied[i]?s.ikrot[i]:effective_rotation(s,(int)i);s.selfrot[i]=result;s.selfpos[i]=add(s.pos[i],s.appendpos[i]);}if(external){for(size_t i=0;i<n;i++)if(s.external_active[i]){s.physical_pos[i]=s.pos[i];s.physical_rot[i]=s.rot[i];s.physical_active[i]=1;}std::fill(s.external_active.begin(),s.external_active.end(),0);}s.has_evaluated=true;s.last_frame=frame;write_output(s,out);
 }
 
-SPX_API unsigned int spx_mmd_bone_abi_version(){return 2;}
+SPX_API unsigned int spx_mmd_bone_abi_version(){return 3;}
 SPX_API void* spx_mmd_bone_create(const void*pmx,size_t pmx_size,const void*vmd,size_t vmd_size){try{Solver*s=new Solver();parse_pmx(*s,pmx,pmx_size);if(vmd&&vmd_size)parse_vmd(*s,vmd,vmd_size);g_error.clear();return s;}catch(const std::exception&e){g_error=e.what();return 0;}catch(...){g_error="unknown error";return 0;}}
 SPX_API void spx_mmd_bone_destroy(void*p){delete (Solver*)p;}
 SPX_API unsigned int spx_mmd_bone_count(void*p){return p?(unsigned int)((Solver*)p)->bones.size():0;}
@@ -432,7 +436,12 @@ SPX_API int spx_mmd_bone_set_external_rigid_matrix_mmd(void*p,unsigned int rigid
 SPX_API void spx_mmd_bone_clear_external_transforms(void*p){if(!p)return;Solver&s=*(Solver*)p;std::fill(s.external_active.begin(),s.external_active.end(),0);std::fill(s.external_rigid_active.begin(),s.external_rigid_active.end(),0);std::fill(s.physical_active.begin(),s.physical_active.end(),0);}
 SPX_API int spx_mmd_bone_commit_external(void*p){if(!p)return 0;Solver&s=*(Solver*)p;derive_external_parameters(s);for(size_t i=0;i<s.bones.size();i++)if(s.external_active[i]){s.physical_pos[i]=s.pos[i];s.physical_rot[i]=s.rot[i];s.physical_active[i]=1;}std::fill(s.external_active.begin(),s.external_active.end(),0);std::fill(s.external_rigid_active.begin(),s.external_rigid_active.end(),0);return 1;}
 SPX_API int spx_mmd_bone_evaluate_after_physics(void*p,float*out,size_t floats){try{if(!p||!out||floats<((Solver*)p)->bones.size()*16)throw std::runtime_error("invalid output buffer");evaluate_after_physics(*(Solver*)p,out);g_error.clear();return 1;}catch(const std::exception&e){g_error=e.what();return 0;}}
-SPX_API int spx_mmd_bone_evaluate_before_physics(void*p,float frame,float*out,size_t floats){try{if(!p||!out||floats<((Solver*)p)->bones.size()*16)throw std::runtime_error("invalid output buffer");evaluate(*(Solver*)p,frame,out,2);g_error.clear();return 1;}catch(const std::exception&e){g_error=e.what();return 0;}}
+SPX_API int spx_mmd_bone_evaluate_before_physics(void*p,float frame,float*out,size_t floats){try{if(!p||!out||floats<((Solver*)p)->bones.size()*16)throw std::runtime_error("invalid output buffer");evaluate(*(Solver*)p,frame,out,2,false);g_error.clear();return 1;}catch(const std::exception&e){g_error=e.what();return 0;}}
 SPX_API int spx_mmd_bone_evaluate(void*p,float frame,float*out,size_t floats){try{if(!p||!out||floats<((Solver*)p)->bones.size()*16)throw std::runtime_error("invalid output buffer");evaluate(*(Solver*)p,frame,out);g_error.clear();return 1;}catch(const std::exception&e){g_error=e.what();return 0;}}
 SPX_API int spx_mmd_bone_name_utf8(void*p,unsigned int i,char*out,size_t cap){if(!p||i>=((Solver*)p)->bones.size())return 0;const std::wstring&w=((Solver*)p)->bones[i].name;int n=WideCharToMultiByte(CP_UTF8,0,w.c_str(),(int)w.size(),0,0,0,0);if(out&&cap>(size_t)n){WideCharToMultiByte(CP_UTF8,0,w.c_str(),(int)w.size(),out,n,0,0);out[n]=0;}return n;}
+SPX_API int spx_mmd_bone_evaluate_step(void*p,float frame,float*out,size_t floats){try{if(!p||!out||floats<((Solver*)p)->bones.size()*16)throw std::runtime_error("invalid output buffer");evaluate(*(Solver*)p,frame,out,0,true);g_error.clear();return 1;}catch(const std::exception&e){g_error=e.what();return 0;}}
+// Every rigid body, 12 floats each: position, then the basis rows as Bullet stores them.
+SPX_API int spx_mmd_bone_rigid_matrices(void*p,float*out,size_t floats){if(!p||!out||floats<((Solver*)p)->rigids.size()*12)return 0;Solver&s=*(Solver*)p;for(size_t i=0;i<s.rigids.size();i++)if(!spx_mmd_bone_rigid_matrix(p,(unsigned int)i,out+i*12,12))return 0;return 1;}
+// Same layout in; bodies that follow a bone or have none are skipped.
+SPX_API int spx_mmd_bone_set_external_rigid_matrices_mmd(void*p,const float*values,size_t floats){if(!p||!values||floats<((Solver*)p)->rigids.size()*12)return 0;Solver&s=*(Solver*)p;for(size_t i=0;i<s.rigids.size();i++)if(!set_external_rigid_matrix(p,(unsigned int)i,values+i*12,values+i*12+3,9,true))return 0;return 1;}
 SPX_API const char* spx_mmd_bone_last_error(){return g_error.c_str();}

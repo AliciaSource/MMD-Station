@@ -2,7 +2,7 @@ import ctypes
 from pathlib import Path
 
 
-ABI_VERSION = 2
+ABI_VERSION = 3
 
 
 class NativeBoneSolver:
@@ -212,6 +212,25 @@ class NativeBoneSolver:
             ctypes.c_size_t,
         )
         dll.spx_mmd_bone_evaluate_after_physics.restype = ctypes.c_int
+        dll.spx_mmd_bone_evaluate_step.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_float,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_size_t,
+        )
+        dll.spx_mmd_bone_evaluate_step.restype = ctypes.c_int
+        dll.spx_mmd_bone_rigid_matrices.argtypes = (
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_size_t,
+        )
+        dll.spx_mmd_bone_rigid_matrices.restype = ctypes.c_int
+        dll.spx_mmd_bone_set_external_rigid_matrices_mmd.argtypes = (
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_size_t,
+        )
+        dll.spx_mmd_bone_set_external_rigid_matrices_mmd.restype = ctypes.c_int
         dll.spx_mmd_bone_last_error.restype = ctypes.c_char_p
 
     def _error(self):
@@ -265,6 +284,31 @@ class NativeBoneSolver:
         ):
             raise RuntimeError(self._error())
         return self._output
+
+    def evaluate_step(self, frame):
+        """Evaluate continuing from the previous evaluation, whatever the distance in
+        time: one call per physics step, as MikuMikuDance does."""
+        if not self._instance:
+            raise RuntimeError("骨骼求值器已关闭")
+        if not self._dll.spx_mmd_bone_evaluate_step(
+            self._instance, ctypes.c_float(frame), self._output, len(self._output)
+        ):
+            raise RuntimeError(self._error())
+        return self._output
+
+    def rigid_matrices(self, output):
+        """Every rigid body of the model into a float32 buffer of rigid_count * 12:
+        position, then the basis rows as Bullet stores them."""
+        if not self._dll.spx_mmd_bone_rigid_matrices(self._instance, output, len(output)):
+            raise RuntimeError("Failed to read the rigid body matrices")
+
+    def set_external_rigid_matrices_mmd(self, values):
+        """The simulated bodies' world matrices, same layout as rigid_matrices. Bodies
+        that follow a bone are skipped by the evaluator."""
+        if not self._dll.spx_mmd_bone_set_external_rigid_matrices_mmd(
+            self._instance, values, len(values)
+        ):
+            raise RuntimeError("Failed to submit the rigid body matrices")
 
     def begin_live_input(self):
         self._dll.spx_mmd_bone_begin_live_input(self._instance)
