@@ -3,7 +3,11 @@ $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 $project = Split-Path (Split-Path $root -Parent) -Parent
 $dest = Join-Path $project "mmd_station\mmd_ik_runtime\bin\win_amd64"
-if (-not $V90Root) { $V90Root = Join-Path $env:TEMP "vcpy27-portable\Microsoft\Visual C++ for Python\9.0" }
+if (-not $V90Root) {
+    $toolchainRoot = $env:MMD_TOOLCHAIN_ROOT
+    if (-not $toolchainRoot) { $toolchainRoot = Join-Path $env:LOCALAPPDATA "mmd-station-toolchains" }
+    $V90Root = Join-Path $toolchainRoot "vc9" | Join-Path -ChildPath "Microsoft" | Join-Path -ChildPath "Visual C++ for Python" | Join-Path -ChildPath "9.0"
+}
 $vc = Join-Path $V90Root "VC"
 $sdk = Join-Path $V90Root "WinSDK"
 $cl = Join-Path $vc "bin\amd64\cl.exe"
