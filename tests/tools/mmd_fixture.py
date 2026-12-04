@@ -7,7 +7,7 @@ def _text(value):
     return struct.pack("<i", len(raw)) + raw
 
 
-def write_chain_pmx(path, bones):
+def write_chain_pmx(path, bones, rigids=(), joints=()):
     header = bytes((0, 0, 1, 1, 1, 1, 1, 1))
     data = bytearray(b"PMX " + struct.pack("<fB", 2.0, len(header)) + header)
     for value in ("SPX fixture", "SPX fixture", "", ""):
@@ -27,7 +27,40 @@ def write_chain_pmx(path, bones):
         data += _text(bone["name"]) + _text(bone["name"])
         data += struct.pack("<3fb i H", *bone["position"], bone.get("parent", -1), bone.get("level", 0), bone.get("flags", 0x001E))
         data += struct.pack("<3f", 0.0, 1.0, 0.0)
-    data += struct.pack("<iiii", 0, 0, 0, 0)
+    data += struct.pack("<ii", 0, 0)  # morphs, display frames
+    data += struct.pack("<i", len(rigids))
+    for rigid in rigids:
+        data += _text(rigid["name"]) + _text(rigid["name"])
+        data += struct.pack(
+            "<bBHB3f3f3f5fB",
+            rigid["bone"],
+            rigid.get("group", 0),
+            rigid.get("mask", 0xFFFF),
+            rigid.get("shape", 0),
+            *rigid.get("size", (0.2, 0.2, 0.2)),
+            *rigid["position"],
+            *rigid.get("rotation", (0.0, 0.0, 0.0)),
+            rigid.get("mass", 1.0),
+            rigid.get("linear_damping", 0.5),
+            rigid.get("angular_damping", 0.5),
+            rigid.get("restitution", 0.0),
+            rigid.get("friction", 0.5),
+            rigid.get("mode", 0),
+        )
+    data += struct.pack("<i", len(joints))
+    for joint in joints:
+        data += _text(joint["name"]) + _text(joint["name"])
+        data += struct.pack("<Bbb", 0, joint["rigid_a"], joint["rigid_b"])
+        data += struct.pack("<3f3f", *joint["position"], *joint.get("rotation", (0.0, 0.0, 0.0)))
+        for key, default in (
+            ("linear_lower", (0.0, 0.0, 0.0)),
+            ("linear_upper", (0.0, 0.0, 0.0)),
+            ("angular_lower", (-0.5, -0.5, -0.5)),
+            ("angular_upper", (0.5, 0.5, 0.5)),
+            ("linear_spring", (0.0, 0.0, 0.0)),
+            ("angular_spring", (0.0, 0.0, 0.0)),
+        ):
+            data += struct.pack("<3f", *joint.get(key, default))
     Path(path).write_bytes(data)
 
 

@@ -942,6 +942,41 @@ mmd_anim_bullet_status mmd_anim_bullet_world_set_rigidbody_motion_state_matrix(
     return MMD_ANIM_BULLET_OK;
 }
 
+// Place a body and stop it, the way MikuMikuDance resets its physics: world transform
+// and velocities only. The broadphase is left to the next step.
+mmd_anim_bullet_status mmd_anim_bullet_world_reset_rigidbody_matrix(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    const float position[3],
+    const float basis_row_major[9]) {
+    if (!world || !position || !basis_row_major) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "world or matrix buffer is null");
+    }
+    if (index < 0 || static_cast<size_t>(index) >= world->rigidbody_count) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "rigidbody index out of range");
+    }
+    RigidBodyEntry &entry = world->rigidbodies[static_cast<size_t>(index)];
+    btMatrix3x3 basis(
+        basis_row_major[0], basis_row_major[1], basis_row_major[2],
+        basis_row_major[3], basis_row_major[4], basis_row_major[5],
+        basis_row_major[6], basis_row_major[7], basis_row_major[8]);
+    btTransform transform(basis, btVector3(position[0], position[1], position[2]));
+    const btVector3 zero(0.0f, 0.0f, 0.0f);
+    btRigidBody *body = entry.body;
+    body->setWorldTransform(transform);
+    body->setInterpolationWorldTransform(transform);
+    body->setLinearVelocity(zero);
+    body->setAngularVelocity(zero);
+    body->setInterpolationLinearVelocity(zero);
+    body->setInterpolationAngularVelocity(zero);
+    body->clearForces();
+    if (entry.motion_state) {
+        entry.motion_state->setWorldTransform(transform);
+    }
+    g_last_error[0] = '\0';
+    return MMD_ANIM_BULLET_OK;
+}
+
 mmd_anim_bullet_status mmd_anim_bullet_world_set_rigidbody_motion_state_mmd_euler(
     mmd_anim_bullet_world *world,
     int32_t index,

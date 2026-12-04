@@ -27,7 +27,7 @@ from .ffi import (
     pmx_euler_to_blender_quaternion,
     transform_to_components,
 )
-from . import pose_math
+from . import mmd_pose_source, pose_math
 from .pose_pipeline import PoseInputAdapter, PoseView
 from .presentation_proxy import PhysicsPresentationProxy
 from .time_driver import PreviewDeadlineScheduler, PreviewTimeDriver
@@ -609,7 +609,7 @@ def _read_pmx_physics(path):
         rotation = read("3f")
         mass = read("f")
         skip(17)
-        rigids.append((name, rotation, size, mass))
+        rigids.append((name, rotation, size, mass, len(rigids)))
 
     joints = []
     for _index in range(read("i")):
@@ -664,13 +664,18 @@ def _load_source_physics(root, rigids, joints):
             len(source_joints) == len(joints),
             source_rigids,
             source_joints,
+            path,
         ))
     if not candidates:
         return None
-    _name_match, _rigid_count_match, _joint_count_match, source_rigids, source_joints = max(
-        candidates,
-        key=lambda item: item[:3],
-    )
+    (
+        _name_match,
+        _rigid_count_match,
+        _joint_count_match,
+        source_rigids,
+        source_joints,
+        source_path,
+    ) = max(candidates, key=lambda item: item[:3])
 
     def aligned_source_items(objects, source_items, attribute):
         by_name = defaultdict(deque)
@@ -706,6 +711,7 @@ def _load_source_physics(root, rigids, joints):
          for obj, item in zip(joints, joint_items)],
         rigid_items,
         joint_items,
+        source_path,
     )
 
 
@@ -988,6 +994,8 @@ class PreviewSession:
             self.joint_descs = joint_descs
             self.body_source_eulers = [_pmx_source_euler(obj) for obj in self.rigids]
             self.joint_source_eulers = joint_source_eulers
+            self.source_pmx_path = None
+            self.source_rigid_indices = (None,) * len(self.rigids)
             source_physics = (
                 _load_source_physics(self.root, self.rigids, self.joints)
                 if self.solver_target == "MMD"
@@ -999,7 +1007,12 @@ class PreviewSession:
                     self.joint_source_eulers,
                     source_body_items,
                     source_joint_items,
+                    self.source_pmx_path,
                 ) = source_physics
+                self.source_rigid_indices = tuple(
+                    None if item is None else item[4]
+                    for item in source_body_items
+                )
                 _apply_source_body_values(
                     self.body_descs,
                     source_body_items,
@@ -1045,6 +1058,24 @@ class PreviewSession:
         self.joint_offset = 0
         self.pending_type_zero_displays = ()
         self.pose_input = PoseInputAdapter(self)
+        # Frame the pose source evaluates at when the scene is not where the
+        # motion is (baking from the action, the fast transport).
+        self.pose_frame = None
+        self.pose_source = None
+        if getattr(settings, "preview_pose_source", "BLENDER") == "MMD":
+            if self.solver_target != "MMD":
+                self._abort_start()
+                raise RuntimeError("MMD 姿态来源只能配合「MMD 本体」物理 DLL 使用")
+            try:
+                self.pose_source = mmd_pose_source.MmdPoseSource(self)
+            except Exception:
+                self._abort_start()
+                raise
+
+    def _abort_start(self):
+        """Undo what __init__ changed in the scene before it gives up."""
+        _set_bone_connections(self.armature, self.saved_bone_connections)
+        _update_view_layer()
 
     @property
     def canonical_output(self):
@@ -1389,7 +1420,11 @@ class PreviewSession:
                 self.joint_source_eulers,
                 source_body_items,
                 source_joint_items,
+                self.source_pmx_path,
             ) = source_physics
+            self.source_rigid_indices = tuple(
+                None if item is None else item[4] for item in source_body_items
+            )
             _apply_source_body_values(
                 self.body_descs,
                 source_body_items,
@@ -1472,6 +1507,8 @@ class PreviewSession:
         if transport is not None and transport.playing:
             step_seconds = self.world.pending_step_seconds
             transport.advance(1.0 / 60.0 if step_seconds is None else step_seconds)
+            if self.pose_source is not None:
+                self.pose_source.aim(transport.frame)
             pose = transport.pose(self.scene)
             self._submit_pose_targets(pose, kinematic_only=True)
             self.pose_input.invalidate()
@@ -1479,6 +1516,8 @@ class PreviewSession:
             if transport.finished:
                 _settle_fast_transport(self)
             return
+        if self.pose_source is not None:
+            self.pose_source.aim(self.pose_frame)
         optimized_input = self._optimized_input_enabled()
         interactive = bool(getattr(self, "_interactive_timer_tick", False))
         if self.presentation_proxy is not None:
@@ -1717,6 +1756,9 @@ class PreviewSession:
         if self.closed:
             return
         self.closed = True
+        if self.pose_source is not None:
+            self.pose_source.close()
+            self.pose_source = None
         if self.fast_presenter is not None:
             self.fast_presenter.close()
             self.fast_presenter = None
@@ -1745,12 +1787,24 @@ class PreviewWorld:
         self.time_driver = PreviewTimeDriver(fixed_hz=60, max_substeps=10)
         self.pending_step_seconds = None
         self.pending_future = None
+        # The models' MMD pose sources, collected on the main thread whenever the
+        # solver is rebuilt; the step worker reads this and never the sessions. The
+        # setting cannot change while a preview runs, so the models all agree.
+        self.mmd_sources = ()
+        # Simulated time not yet spent on whole 1/60 s steps (MMD pose source).
+        self.mmd_time_bank = 0.0
 
     def add(self, session):
         self.sessions.append(session)
         session.world = self
 
     def remove(self, session):
+        if session.pose_source is not None:
+            # A step on the worker may still be using this model's evaluator.
+            self._discard_pending_step()
+            self.mmd_sources = tuple(
+                source for source in self.mmd_sources if source is not session.pose_source
+            )
         self.sessions.remove(session)
         session.world = None
         session.solver = None
@@ -1767,6 +1821,8 @@ class PreviewWorld:
         # Runs on a worker thread: touches nothing but the solver.
         if step_seconds <= 0.0:
             return False
+        if self.mmd_sources:
+            return mmd_pose_source.advance(self, step_seconds)
         self.solver.step(step_seconds, substeps)
         return True
 
@@ -1815,6 +1871,13 @@ class PreviewWorld:
             session.pose_input.invalidate()
         if old_solver is not None:
             old_solver.close()
+        self.mmd_sources = tuple(
+            session.pose_source
+            for session in self.sessions
+            if session.pose_source is not None
+        )
+        if self.mmd_sources:
+            mmd_pose_source.restart(self)
         self.time_driver.reset()
         self.pending_step_seconds = None
         self.generation += 1
@@ -1829,6 +1892,8 @@ class PreviewWorld:
             step_seconds = 1.0 / 60.0
         if step_seconds <= 0.0:
             return False
+        if self.mmd_sources:
+            return mmd_pose_source.advance(self, step_seconds)
         self.solver.step(step_seconds, substeps)
         return True
 

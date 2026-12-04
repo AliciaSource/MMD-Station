@@ -598,6 +598,26 @@ impl Solver {
             .map_err(|error| error.to_string())
     }
 
+    /// Put a body at `target` with no velocity, as MikuMikuDance does when it resets its
+    /// physics. Any body mode. The targets `step` interpolates are not touched: a caller
+    /// of this entry drives the bone-following bodies with `set_body_target_basis` and
+    /// advances with `step_raw`.
+    fn reset_body_basis(&mut self, index: usize, target: BasisTransform) -> Result<(), String> {
+        let handle = *self
+            .bodies
+            .get(index)
+            .ok_or_else(|| format!("rigid body {} is out of range", index))?;
+        self.world
+            .reset_rigidbody_matrix(
+                handle,
+                mmd_anim_physics_bullet::MatrixTransform {
+                    position: target.position.scaled_array(self.world_scale),
+                    basis_row_major: target.basis_row_major,
+                },
+            )
+            .map_err(|error| error.to_string())
+    }
+
     fn set_body_target_transform(&mut self, index: usize, target: Transform) -> Result<(), String> {
         let binding = self
             .bindings
@@ -1341,6 +1361,20 @@ pub unsafe extern "C" fn mmd_solver_set_body_target_basis(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn mmd_solver_reset_body_basis(
+    handle: *mut c_void,
+    index: u32,
+    target: BasisTransform,
+) -> i32 {
+    ffi_guard(0, || {
+        let Some(solver) = (unsafe { (handle as *mut Solver).as_mut() }) else {
+            return 0;
+        };
+        solver.reset_body_basis(index as usize, target).is_ok() as i32
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn mmd_solver_set_body_target_transform(
     handle: *mut c_void,
     index: u32,
@@ -1704,6 +1738,51 @@ mod tests {
         let mut output = [Transform::default(); 1];
         solver.transforms(&mut output).unwrap();
         assert!((output[0].position.x - 0.75).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn reset_places_a_body_exactly_and_stops_it() {
+        let falling = BodyDesc {
+            mode: 1,
+            shape: 0,
+            mass: 1.0,
+            size: Vec3 {
+                x: 0.2,
+                y: 0.2,
+                z: 0.2,
+            },
+            collision_mask: u16::MAX as u32,
+            ..BodyDesc::default()
+        };
+        let mut solver = Solver::new(&[falling], &[]).unwrap();
+        for _ in 0..5 {
+            solver.step_raw(1.0 / 60.0, 10).unwrap();
+        }
+        assert!(solver.world.rigidbody_states().unwrap()[0].linear_velocity[1] != 0.0);
+        // A rotation about z whose floats have no short decimal form.
+        let (sin, cos) = 0.37_f32.sin_cos();
+        let target = BasisTransform {
+            position: Vec3 {
+                x: 1.234_567_9,
+                y: -7.654_321,
+                z: 0.333_333_34,
+            },
+            basis_row_major: [cos, -sin, 0.0, sin, cos, 0.0, 0.0, 0.0, 1.0],
+        };
+        solver.reset_body_basis(0, target).unwrap();
+        let mut output = [BasisTransform::default(); 1];
+        solver.basis_transforms(&mut output).unwrap();
+        assert_eq!(
+            output[0].position.array().map(f32::to_bits),
+            target.position.array().map(f32::to_bits)
+        );
+        assert_eq!(
+            output[0].basis_row_major.map(f32::to_bits),
+            target.basis_row_major.map(f32::to_bits)
+        );
+        let state = solver.world.rigidbody_states().unwrap()[0];
+        assert_eq!(state.linear_velocity, [0.0; 3]);
+        assert_eq!(state.angular_velocity, [0.0; 3]);
     }
 
     #[test]

@@ -27,9 +27,17 @@ again or a different raw VMD is explicitly selected.
 
 ## Physics order
 
-The order is native bone evaluation, runtime armature input, selected PMX or MMD
-physics solver, dynamic-bone writeback, and mesh deformation. The bone evaluator
-is not disabled for the PMX backend. With no Blender overrides, the MMD backend
-uses exact raw float32 targets; user constraints or drivers intentionally route
-the evaluated Blender pose into either backend. The canonical `mmd_tools`
-armature remains untouched.
+The IK runtime and the physics preview do not share a session. With the default
+pose source the preview reads the pose Blender evaluated, IK output included, and
+the IK runtime never sees the solver.
+
+The preview's "MMD 原生求值" pose source (`physics_preview/mmd_pose_source.py`)
+owns a second evaluator instance on the same PMX and VMD bytes. Once per physics
+step of 1/60 s it calls `spx_mmd_bone_evaluate_step`, which continues from the
+previous evaluation whatever the distance in time (second-level IK keeps its
+result from step to step in MikuMikuDance), hands the bone-following bodies
+`spx_mmd_bone_rigid_matrices` unchanged, and after the step feeds every simulated
+body back with `spx_mmd_bone_set_external_rigid_matrices_mmd` and
+`spx_mmd_bone_commit_external`, because bones below simulated bones depend on it.
+Nothing of that instance is written to the armature; what the user sees on
+non-physics bones is still Blender's pose, or the IK runtime's output where it is on.

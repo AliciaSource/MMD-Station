@@ -22,8 +22,8 @@ fast_seconds = time.perf_counter() - start
 model = pmx.load(str(PMX))
 
 expected_rigids = [
-    (item.name, tuple(item.rotation), tuple(item.size), float(item.mass))
-    for item in model.rigids
+    (item.name, tuple(item.rotation), tuple(item.size), float(item.mass), index)
+    for index, item in enumerate(model.rigids)
 ]
 expected_joints = [
     (

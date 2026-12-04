@@ -499,6 +499,23 @@ impl BulletWorld {
         })
     }
 
+    /// World transform, interpolation transform and motion state set to `transform`,
+    /// every velocity cleared. Works for simulated and bone-following bodies.
+    pub fn reset_rigidbody_matrix(
+        &mut self,
+        handle: RigidBodyHandle,
+        transform: MatrixTransform,
+    ) -> Result<(), BulletError> {
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_reset_rigidbody_matrix(
+                self.raw.as_ptr(),
+                handle.0,
+                transform.position.as_ptr(),
+                transform.basis_row_major.as_ptr(),
+            )
+        })
+    }
+
     pub fn set_rigidbody_position(
         &mut self,
         handle: RigidBodyHandle,
@@ -809,6 +826,12 @@ mod ffi {
             rotation_xyzw: *const f32,
         ) -> i32;
         pub fn mmd_anim_bullet_world_set_rigidbody_motion_state_matrix(
+            world: *mut World,
+            index: i32,
+            position: *const f32,
+            basis_row_major: *const f32,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_reset_rigidbody_matrix(
             world: *mut World,
             index: i32,
             position: *const f32,

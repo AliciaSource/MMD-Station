@@ -1,6 +1,22 @@
 """Generated English catalog for the existing Chinese MMD Station msgids."""
 
 ENGLISH = {
+    "姿态来源": "Pose Source",
+    "物理从哪里读取骨骼姿态；切换前需停止全部物理预览": "Where physics reads the bone poses from; stop every physics preview before switching",
+    "Blender 求值": "Blender Evaluation",
+    "读取 Blender 对动作、约束和驱动器求值后的骨骼姿态；可与其它插件和其它物理体系共存": "Reads the bone poses Blender evaluates from actions, constraints and drivers; works alongside other add-ons and other physics systems",
+    "MMD 原生求值": "Native MMD Evaluation",
+    "由原生求值器直接读取源 PMX 与 VMD，按 MikuMikuDance 的方式每 1/60 秒求一次姿态并交给物理；用于与 MikuMikuDance 核对，不读取 Blender 里对骨骼的改动": "The native evaluator reads the source PMX and VMD directly, evaluates the pose every 1/60 s the way MikuMikuDance does and hands it to physics; for checking against MikuMikuDance. Bone edits made in Blender are not read",
+    "物理只读取源 PMX 与 VMD，不读取 Blender 里对骨骼的改动": "Physics reads only the source PMX and VMD, not bone edits made in Blender",
+    "MMD 姿态来源只能配合「MMD 本体」物理 DLL 使用": "The MMD pose source works only with the MMD physics DLL",
+    "MMD 姿态来源需要骨架上有 mmd_tools 导入的 VMD 动作": "The MMD pose source needs an Action imported from a VMD by mmd_tools on the armature",
+    "当前动作没有记录源 VMD；请在启用 MMD Station 的情况下重新导入该 VMD": "The current Action records no source VMD; import the VMD again with MMD Station enabled",
+    "动作记录的源 VMD 不存在：": "The source VMD recorded on the Action does not exist: ",
+    "动作记录的源 VMD 已被修改；请重新导入该 VMD": "The source VMD recorded on the Action has changed; import the VMD again",
+    "MMD 姿态来源需要模型的源 PMX，且全部刚体都能在其中找到": "The MMD pose source needs the model's source PMX, with every rigid body found in it",
+    "MMD 姿态来源要求模型位于世界原点，且骨架对象没有旋转或缩放": "The MMD pose source needs the model at the world origin, with no rotation or scale on the armature object",
+    "当前物理 DLL 不提供刚体复位接口": "This physics DLL has no rigid body reset entry",
+    "复位 MMD 刚体失败": "Failed to reset an MMD rigid body",
     "当前物理 DLL 不提供原始步进接口": "This physics DLL has no raw stepping entry",
     "极速播放": "Fast Playback",
     "由插件按缓存的动作姿态播放，不推进 Blender 时间线；首次经过的帧会先由 Blender 求值一次": "The add-on plays the motion from cached poses without advancing Blender's timeline; a frame is evaluated by Blender once the first time it is reached",
@@ -1474,6 +1490,7 @@ ENGLISH = {
 }
 
 DYNAMIC_FRAGMENTS = (
+    "动作记录的源 VMD 不存在：",
     '材质 Alpha 为 0，但卡通边缘已启用且描边 Alpha 为 ',
     ' 个顶点 Morph，并重建 Bone/UV Runtime',
     ' 的锁定 deform 权重之和超过 1，无法保持并规格化',

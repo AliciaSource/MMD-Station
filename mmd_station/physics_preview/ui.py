@@ -376,6 +376,23 @@ def register_settings(cls):
         ),
         default="BLENDER",
     )
+    annotations["preview_pose_source"] = EnumProperty(
+        name="姿态来源",
+        description="物理从哪里读取骨骼姿态；切换前需停止全部物理预览",
+        items=(
+            (
+                "BLENDER",
+                "Blender 求值",
+                "读取 Blender 对动作、约束和驱动器求值后的骨骼姿态；可与其它插件和其它物理体系共存",
+            ),
+            (
+                "MMD",
+                "MMD 原生求值",
+                "由原生求值器直接读取源 PMX 与 VMD，按 MikuMikuDance 的方式每 1/60 秒求一次姿态并交给物理；用于与 MikuMikuDance 核对，不读取 Blender 里对骨骼的改动",
+            ),
+        ),
+        default="BLENDER",
+    )
     annotations["preview_solver_target"] = EnumProperty(
         name="物理 DLL",
         description="选择预览 DLL 的目标实现；切换前需停止全部物理预览",
@@ -607,6 +624,11 @@ def draw_preview(layout, settings):
                 text=iface(f"{settings.preview_solver_target} DLL 缺失"),
                 icon="ERROR",
             )
+        source_row = body.row()
+        source_row.enabled = not running_any and settings.preview_solver_target == "MMD"
+        source_row.prop(settings, "preview_pose_source")
+        if settings.preview_pose_source == "MMD":
+            body.label(text="物理只读取源 PMX 与 VMD，不读取 Blender 里对骨骼的改动", icon="INFO")
         row = body.row(align=True)
         row.prop(settings, "preview_frequency")
         row.prop(settings, "preview_substeps")

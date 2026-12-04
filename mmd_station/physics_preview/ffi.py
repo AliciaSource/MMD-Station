@@ -188,6 +188,13 @@ class SolverLibrary:
                 BasisTransform,
             )
             dll.mmd_solver_set_body_target_basis.restype = ctypes.c_int32
+        if hasattr(dll, "mmd_solver_reset_body_basis"):
+            dll.mmd_solver_reset_body_basis.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_uint32,
+                BasisTransform,
+            )
+            dll.mmd_solver_reset_body_basis.restype = ctypes.c_int32
         if hasattr(dll, "mmd_solver_set_body_target_transform"):
             dll.mmd_solver_set_body_target_transform.argtypes = (
                 ctypes.c_void_p,
@@ -459,6 +466,20 @@ class Solver:
         )
         if not result:
             raise RuntimeError("写入 MMD 刚体矩阵目标失败")
+
+    def set_body_target_matrix(self, index, target):
+        """set_body_target_basis for a BasisTransform the caller already holds."""
+        if not self.library.dll.mmd_solver_set_body_target_basis(self.handle, index, target):
+            raise RuntimeError("写入 MMD 刚体矩阵目标失败")
+
+    def reset_body_matrix(self, index, target):
+        """Place a body of any mode at a BasisTransform and stop it, as MikuMikuDance
+        does when it resets its physics."""
+        dll = self.library.dll
+        if not hasattr(dll, "mmd_solver_reset_body_basis"):
+            raise RuntimeError("当前物理 DLL 不提供刚体复位接口")
+        if not dll.mmd_solver_reset_body_basis(self.handle, index, target):
+            raise RuntimeError("复位 MMD 刚体失败")
 
     def set_body_target_transform(self, index, position, rotation):
         target = Transform(Vec3.from_value(position), Quat(*map(float, rotation)))

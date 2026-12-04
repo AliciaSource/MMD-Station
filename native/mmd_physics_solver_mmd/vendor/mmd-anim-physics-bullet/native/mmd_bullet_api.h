@@ -145,6 +145,12 @@ mmd_anim_bullet_world_set_rigidbody_motion_state_matrix(
     const float position[3],
     const float basis_row_major[9]);
 MMD_ANIM_BULLET_API mmd_anim_bullet_status
+mmd_anim_bullet_world_reset_rigidbody_matrix(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    const float position[3],
+    const float basis_row_major[9]);
+MMD_ANIM_BULLET_API mmd_anim_bullet_status
 mmd_anim_bullet_world_set_rigidbody_motion_state_mmd_euler(
     mmd_anim_bullet_world *world,
     int32_t index,

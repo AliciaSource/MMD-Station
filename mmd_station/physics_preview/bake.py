@@ -782,6 +782,8 @@ class BakeJob:
             )
             self.session.suppress_redraw = self.fast_mode
             self.session.offline_bake = True
+            # The fast path evaluates the action without moving the scene.
+            self.session.pose_frame = self.simulation_start
             self.world = runtime.PreviewWorld(
                 ("bake", self.work_root.name, id(self)),
                 self.session.import_scale,
@@ -973,10 +975,16 @@ class BakeJob:
             self._evaluate_source_action(frame)
         else:
             self.scene.frame_set(frame)
+        self.session.pose_frame = frame
         self.session.prepare_step()
         fps = self.scene.render.fps / max(self.scene.render.fps_base, 1.0e-6)
         self.world.pending_step_seconds = 1.0 / max(fps, 1.0e-6)
-        if self.world.step():
+        # With the MMD pose source the reset already took MikuMikuDance's step on
+        # the first frame; stepping again would put the whole bake two steps late.
+        reset_frame = self.frame_index == 0 and self.session.pose_source is not None
+        if reset_frame:
+            self.world.pending_step_seconds = None
+        if reset_frame or self.world.step():
             self.session.apply_step(
                 *self.world.outputs(),
                 present_output=self.mode == "PLAYBACK",

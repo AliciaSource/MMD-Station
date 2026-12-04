@@ -51,6 +51,10 @@ Rossi + 一段 6 秒动作的两份轨迹：401 / 401 与 396 / 396 次调用逐
 `step_equals_the_raw_call_given_the_same_motion_states` 保证它与
 `set_body_target_basis` + `step_raw` 逐位相同。复位与显式摆放仍用传送接口。
 
+## 复位
+
+`mmd_solver_reset_body_basis` 把任意模式的刚体放到给定矩阵并清零速度：世界变换、插值变换、运动状态设为该矩阵，线速度、角速度、插值速度与受力清零，broadphase 留给下一步更新。这是 MMD 复位物理时对动态刚体做的事（从播放轨迹读出）。它不改 `step` 用来插值的目标；调用它的一方用 `set_body_target_basis` 给跟骨刚体写运动状态，用 `step_raw` 推进。插件的「MMD 原生求值」姿态来源走的就是这一组入口。
+
 ## 构建
 
 ```powershell

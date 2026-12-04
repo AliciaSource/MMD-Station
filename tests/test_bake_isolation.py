@@ -70,6 +70,7 @@ def test_parallel_solver_step_does_not_read_rna():
 
     class World:
         pending_step_seconds = 1 / 60
+        mmd_sources = ()
         solver = SimpleNamespace(step=lambda *args: calls.append(args))
 
         @property
