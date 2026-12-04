@@ -171,3 +171,5 @@ PMX 对 PmxNLib 只有日志记载【记】：历史日志（`git show 249193a:D
 
 - 编译器与数学库：见 DEV_LOG 同日条目。VC10 构建与原 VC9 DLL 在 1602 次整帧 / 半帧求值上逐位相同，400 次随机小数时刻里 2 次不同；`msvcr90.dll` 的 `sinf / cosf / acosf / asinf / atan2f` 与 VC10 静态库的在 2002 次求值上结果相同。
 - 仍然不同的：右高跟鞋二级 IK（65 步，中位 6e-8，最大 0.010）、腿 D 骨与「足+」（各 7–13 步，最大 0.001）。原因未查。
+- 第二份轨迹的逐步结果差得多：361 步里 93 步全部逐位相同（整帧 0 / 181，半帧 93 / 180）。除了上面说的 34 个偏一位的半帧步，物理骨下面的两个跟骨刚体在全部 180 个整帧步上都不同（第一份只有 3 步），偏差 95 分位 0.00015、最大 0.056。把回灌改成早一步或晚一步都解释不了，原因未查。两份轨迹出自同一套抓取脚本。
+- 以上逐步数字由 `tests/mmd_bone_evaluator_parity.py` 给出（不需要 Blender）：`python tests/mmd_bone_evaluator_parity.py --trace <mmd_trace.bin> --model <pmx> --motion <vmd>`。

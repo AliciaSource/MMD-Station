@@ -34,7 +34,8 @@
 - 重建：`mmd_bone_solver.dll` SHA256 `A387D36E8C387A6F1A9704F51CFE8A798480DD72428493C774D97831EB28DCCA`；`mmd_physics_solver_mmd_abi6.dll` SHA256 `F2F7FD2D506B92E10E9C346FF4C25DCD2D25925081D684B7C2B261CDAEAA50B8`。
 - 影响范围：MMD IK 矫正用的是同一个求值器 DLL。插值的改正只在两个关键帧之间求值、且相邻关键帧姿态几乎相同时改变最后一位；整帧求值与 IK 本身的代码未动。
 - 验证：解算器原生测试 17 / 17；4.4.3 / 5.2.1 默认自包含矩阵 64 / 64，其中新增 `mmd_pose_source_regression`（自生成的 PMX 与 VMD：解算器拿到的就是求值器的矩阵、每帧两步且落在半帧与整帧上、物理回灌生效、重复运行逐位相同、烘焙走同样的步数且结果一致、四种不满足条件的启动被拒绝且不留改动）；`mmd_pose_source_parity` 与 `mmd_raw_continuous_parity`（重建后的解算器仍是 401 / 401）在两个版本上通过，端到端数字两个版本完全相同；真实资产 19 项 37 / 38，未过的是 `physics_runtime_v2_performance_regression` 在 4.4.3 上的每拍耗时上限（12.2 ms 对 8 ms），当时机器被别的进程占满（CPU 99%）：同样负载下把未改动的提交检出来交替各跑三次，改动前 11.1–12.4 ms、改动后 11.6–11.9 ms，没有差别，这一项在本轮较早的一遍整批里是 6.3 ms 通过的；`mmd_00_split_material_physics_regression` 的耗时比值断言在负载下也时过时不过，最后一遍两个版本都过。离线 pytest 29 / 29（`test_bake_isolation` 的工作线程桩补了 `mmd_sources`，「步进线程不读会话」的约束不变）；`i18n_blender_smoke` 与 `headless_smoke` 通过。Blender 4.5 本机没有，未测。
-- 未做：高跟鞋二级 IK 与腿 D 骨剩下的末位差异；模型不在原点时的支持；该来源下把求值器的非物理骨也显示到 Blender（现在要靠 MMD IK 矫正）；第二个模型；PMX 编辑器目标；恢复 VC9 工具链（需要重新下载）。未打包、未 push。
+- 求值器的逐步对照留成了测试 `tests/mmd_bone_evaluator_parity.py`（纯 Python，不需要 Blender）。第二份轨迹上它只有 93 / 361 步全部逐位相同：除了偏一位的半帧步，物理骨下面的两个跟骨刚体在全部整帧步上都与 MMD 不同（第一份只有 3 步），回灌早一步或晚一步都解释不了，原因未查。
+- 未做：第二份轨迹里物理骨下方刚体的整帧差异；高跟鞋二级 IK 与腿 D 骨剩下的末位差异；模型不在原点时的支持；该来源下把求值器的非物理骨也显示到 Blender（现在要靠 MMD IK 矫正）；第二个模型；PMX 编辑器目标；恢复 VC9 工具链（需要重新下载）。未打包、未 push。
 
 ## 2026-12-03 - v1.0.4-dev 跟骨刚体改用 MMD 的驱动方式，并量出端到端差距
 
