@@ -1,5 +1,14 @@
 # Development Log
 
+## 2026-12-08 - v1.0.4-dev 材质 Morph 输出桥：自定义渲染节点下的默认显隐与描边
+
+- 目的：用户在自定义材质（终末地仿渲）的工程里用材质 Morph 控制部件显隐，要求不管前置节点是什么，接上插件的输出桥就由插件控制，这样 VMD 里的 Morph 关键帧可以直接驱动显隐。实测发现两处偏差。一，输出桥只在某个材质 Morph 第一次取非零值时才装：没装桥之前，自定义材质不读 PMX Alpha，PMX Alpha 为 0、本应隐藏的部件照样显示。二，描边材质只在 Morph 把描边 Alpha 推离 1 时才装桥：PMX 描边 Alpha 为 0、Morph +1 显示的部件（如素体的丝袜）拖回 0 时，描边一直没装桥，本体隐藏了，描边外壳还留着。mmd_tools 的描边预览在 Morph 1 时同样一直透明。
+- 关键文件：`mmd_station/mmd_morph_editor.py`（`_apply_material_values`、`_ensure_output_bridges`），`tests/mmd_morph_editor_regression.py`。
+- 行为：每个被材质 Morph 针对的材质及其描边材质（`mmd_edge.<名>` 或带 `spx_morph_edge_parent_uid` 的自定义描边）在第一次完整求值时就装桥；权重为 0 时显示 PMX 基础 Alpha / 描边 Alpha，不再依赖前置节点自己读 Alpha。换帧求值仍只用已装好的桥，缺桥时照旧排到安全 timer 里补装。如果 mmd_tools 把自己的着色器直接接回材质输出，留下的悬空桥会被复用，不再新建第二个。不被任何材质 Morph 针对的材质不动。
+- 波及：mmd_tools 原生材质在装桥后由桥接管 Alpha（上游 Alpha 归一为 1），画面等价。材质 Morph 第一次求值时会一次性给所有目标材质装桥。
+- 验证：回归测试改为断言首次完整求值后所有目标材质都带桥且在基础 Alpha；新增“PMX 描边 Alpha 0、Morph +1”在 mmd_tools 描边预览和自定义描边两种情况下 0/1 往返的断言；`move()` 之后重新取得 `hide_morph`，修复测试里偶发的旧 RNA 引用（5.2 上出现过一次）。Blender 4.4.3 / 5.2.1 LTS / 5.3.0 各跑 `mmd_morph_editor_regression`、`material_identity_blender`，每个版本连跑三轮全部通过；本机没有 4.5 LTS 可执行文件，4.5 未测。离线 pytest 29 项通过。终末地仿渲工程实测：丝袜材质 Morph 0 的画面与排除丝袜集合逐像素相同，Morph 1 与原先勾选集合基本一致。
+- 版本：v1.0.4-dev，源码 Junction 直接生效，不打包 ZIP、不 push。
+
 ## 2026-12-04 - v1.0.4-dev 拖动骨骼时物理抽搐、极速模式网格落后骨架：修复
 
 - 目的：用户亲自验收时报告两个问题，12 月 3 日那批改动之前的版本都没有。一，两个物理 DLL 下只要在姿态模式里实时拖动骨骼，物理就抽搐；二，极速模式里快速移动骨架，网格要过好一会才跟上。

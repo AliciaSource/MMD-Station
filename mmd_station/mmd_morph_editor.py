@@ -736,6 +736,14 @@ def _ensure_output_bridges(material):
         and node.inputs.get("Surface") is not None
         and node.inputs["Surface"].is_linked
     ]
+    # A bridge left without output links (mmd_tools relinked its own shader to
+    # the output) is reused rather than duplicated.
+    unlinked = [
+        node
+        for node in node_tree.nodes
+        if bool(node.get(OUTPUT_BRIDGE_PROPERTY, False))
+        and not node.outputs["Surface"].is_linked
+    ]
     for output in outputs:
         source_link = output.inputs["Surface"].links[0]
         if bool(source_link.from_node.get(OUTPUT_BRIDGE_PROPERTY, False)):
@@ -748,11 +756,16 @@ def _ensure_output_bridges(material):
         source_socket = source_link.from_socket
         _normalize_upstream_alpha(source_link.from_node)
         node_tree.links.remove(source_link)
-        bridge = node_tree.nodes.new("ShaderNodeGroup")
-        bridge.node_tree = group
-        bridge.name = OUTPUT_GROUP_NAME
-        bridge.label = "Morph Output"
-        bridge[OUTPUT_BRIDGE_PROPERTY] = True
+        if unlinked:
+            bridge = unlinked.pop()
+            for link in tuple(bridge.inputs["Surface"].links):
+                node_tree.links.remove(link)
+        else:
+            bridge = node_tree.nodes.new("ShaderNodeGroup")
+            bridge.node_tree = group
+            bridge.name = OUTPUT_GROUP_NAME
+            bridge.label = "Morph Output"
+            bridge[OUTPUT_BRIDGE_PROPERTY] = True
         bridge.location = (output.location.x - 220, output.location.y)
         node_tree.links.new(source_socket, bridge.inputs["Surface"])
         node_tree.links.new(bridge.outputs["Surface"], output.inputs["Surface"])
@@ -903,20 +916,23 @@ def _neutral_accumulator():
 
 
 def _apply_material_values(root, weights, morph_lookup):
+    # Every material a Material Morph targets, and its outlines, carries the
+    # output bridge from the first evaluation on, also at weight 0: the bridge
+    # then shows the PMX base alpha whatever the upstream nodes render.
     materials = _model_materials(root)
     accumulators = {}
     for state in root.spx_morph_states:
         if state.morph_type != "material_morphs":
             continue
-        weight = weights.get((state.morph_type, state.uid), 0.0)
-        if abs(weight) <= 1.0e-8:
-            continue
         morph = morph_lookup.get((state.morph_type, state.uid))
         if morph is None:
             continue
+        weight = weights.get((state.morph_type, state.uid), 0.0)
         for offset in morph.data:
             for material in _material_targets(materials, offset):
                 values = accumulators.setdefault(material, _neutral_accumulator())
+                if abs(weight) <= 1.0e-8:
+                    continue
                 if offset.offset_type == "MULT":
                     values["opacity_mult"] *= 1.0 + (
                         float(offset.diffuse_color[3]) - 1.0
@@ -976,16 +992,8 @@ def _apply_material_values(root, weights, morph_lookup):
             for index in range(3)
         )
         _update_material_bridge(material, body_opacity, body_effect)
-        edge_changed = abs(edge_opacity - 1.0) > 1.0e-7 or any(
-            abs(value - 1.0) > 1.0e-7 for value in edge_effect
-        )
         for edge_material in _edge_materials(material):
-            _update_material_bridge(
-                edge_material,
-                edge_opacity,
-                edge_effect,
-                install=edge_changed,
-            )
+            _update_material_bridge(edge_material, edge_opacity, edge_effect)
 
     # Existing bridges must return to their neutral state when all sliders reset.
     for material in materials:

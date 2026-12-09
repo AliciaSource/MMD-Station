@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Material Morph output bridges now go onto every material a Material Morph targets, and onto its outlines, at the first evaluation, showing the PMX alpha and edge alpha even at weight 0. Parts hidden by a PMX alpha of 0 stay hidden under custom render materials until a morph shows them, and their outlines (mmd_tools edge previews, or custom outlines that name their material through `spx_morph_edge_parent_uid`) appear and disappear with them.
+
 - Fix split meshes disappearing after stopping a whole-model physics preview when they sit directly in the Scene Collection. Source meshes now return to every original collection, including a scene's root collection, with their visibility restored.
 
 - Speed up the physics preview write-back: solver results are resolved and written to the physics bones in bulk, and interactive ticks no longer force a scene evaluation when the pose input changes. While a bone is dragged, the rigid bodies that follow bones take the pose of each redraw in turn and, when a tick has to make up several physics steps, walk there in equal parts, so the chains attached to them are not jerked.

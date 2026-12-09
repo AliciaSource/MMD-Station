@@ -424,6 +424,8 @@ hide_display_item.type = "MORPH"
 hide_display_item.morph_type = "material_morphs"
 hide_display_item.name = "Hide"
 assert _morph_states_are_current(root)
+# move() reallocates the collection: fetch the item again before renaming.
+hide_morph = root.mmd_root.material_morphs["Hide"]
 hide_morph.name = "HideRenamed"
 assert not _morph_states_are_current(root)
 assert _morph_state_structure_is_current(root)
@@ -1140,26 +1142,69 @@ mesh_a.spx_morph_vertex_target_selected = True
 assert mesh_a.spx_morph_vertex_target_selected
 assert not mesh_a.spx_morph_uv_target_selected
 
-# The first Material Morph adjustment installs one output bridge on the body.
-assert bridge_nodes(material) == []
-states["Hide"].value = 0.4
+# A full evaluation gives every Material Morph target one output bridge at its
+# PMX base state, before any Material Morph is adjusted.
+morph_editor_module.evaluate_morph_root(root)
 body_bridges = bridge_nodes(material)
 assert len(body_bridges) == 1
-assert abs(body_bridges[0].inputs["Opacity"].default_value - 0.6) < 1.0e-6
-assert body_bridges[0].inputs["Add Strength"].default_value > 0.0
+assert abs(body_bridges[0].inputs["Opacity"].default_value - 1.0) < 1.0e-6
 custom_bridges = bridge_nodes(custom_material)
 assert len(custom_bridges) == 1
+hidden_bridges = bridge_nodes(hidden_material)
+assert len(hidden_bridges) == 1
+assert abs(hidden_bridges[0].inputs["Opacity"].default_value - 0.0) < 1.0e-6
+assert abs(hidden_shader.inputs["Alpha"].default_value - 1.0) < 1.0e-6
+states["Hide"].value = 0.4
+assert bridge_nodes(material) == body_bridges
+assert abs(body_bridges[0].inputs["Opacity"].default_value - 0.6) < 1.0e-6
+assert body_bridges[0].inputs["Add Strength"].default_value > 0.0
 assert abs(custom_bridges[0].inputs["Opacity"].default_value - 0.6) < 1.0e-6
 
 # ADD alpha starts from the PMX material's authored base alpha.
-assert bridge_nodes(hidden_material) == []
 states["ShowHidden"].value = 0.5
-hidden_bridges = bridge_nodes(hidden_material)
-assert len(hidden_bridges) == 1
+assert bridge_nodes(hidden_material) == hidden_bridges
 assert abs(hidden_bridges[0].inputs["Opacity"].default_value - 0.5) < 1.0e-6
-assert abs(hidden_shader.inputs["Alpha"].default_value - 1.0) < 1.0e-6
 states["ShowHidden"].value = 0.0
 assert abs(hidden_bridges[0].inputs["Opacity"].default_value - 0.0) < 1.0e-6
+
+# Outlines of a part shown by its morph follow the PMX edge alpha from 0: an
+# mmd_tools edge preview whose own alpha is 0, and a custom outline that
+# ignores the PMX alpha but names its body through the edge-parent property.
+show_offset = next(
+    offset for offset in root.mmd_root.material_morphs["ShowHidden"].data
+    if offset.material == hidden_material.name
+)
+show_edge_color = tuple(show_offset.edge_color)
+hidden_material.mmd_material.edge_color = (0.0, 0.0, 0.0, 0.0)
+show_offset.edge_color = (0.0, 0.0, 0.0, 1.0)
+hidden_edge = make_material("mmd_edge." + hidden_material.name)
+hidden_edge_shader = next(
+    node for node in hidden_edge.node_tree.nodes
+    if node.bl_idname == "ShaderNodeBsdfPrincipled"
+)
+hidden_edge_shader.inputs["Alpha"].default_value = 0.0
+custom_outline = make_material("CustomOutline", "ShaderNodeEmission")
+custom_outline[morph_editor_module.EDGE_PARENT_UID_PROPERTY] = (
+    morph_editor_module._ensure_material_uid(hidden_material)
+)
+hidden_mesh.data.materials.append(custom_outline)
+morph_editor_module.evaluate_morph_root(root)
+for outline in (hidden_edge, custom_outline):
+    assert len(bridge_nodes(outline)) == 1
+    assert abs(bridge_nodes(outline)[0].inputs["Opacity"].default_value) < 1.0e-6
+states["ShowHidden"].value = 1.0
+assert abs(hidden_bridges[0].inputs["Opacity"].default_value - 1.0) < 1.0e-6
+for outline in (hidden_edge, custom_outline):
+    assert abs(bridge_nodes(outline)[0].inputs["Opacity"].default_value - 1.0) < 1.0e-6
+assert abs(hidden_edge_shader.inputs["Alpha"].default_value - 1.0) < 1.0e-6
+states["ShowHidden"].value = 0.0
+for outline in (hidden_edge, custom_outline):
+    assert abs(bridge_nodes(outline)[0].inputs["Opacity"].default_value) < 1.0e-6
+hidden_mesh.data.materials.pop()
+bpy.data.materials.remove(custom_outline)
+bpy.data.materials.remove(hidden_edge)
+hidden_material.mmd_material.edge_color = (0.0, 0.0, 0.0, 1.0)
+show_offset.edge_color = show_edge_color
 
 # Repeated adjustments only update the existing bridge.
 states["Hide"].value = 0.5
