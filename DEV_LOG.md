@@ -1,5 +1,21 @@
 # Development Log
 
+## 2026-12-10 - v1.0.4-dev 导出时 IK 补丁不再用源 PMX 覆盖 Blender 里改过的骨骼表情与 IK
+
+- 目的：用户在骨骼表情里改过的数值（庄方宜 `BDSM_Pose2` 左右手首多转的 15°/19°），导出 PMX 后变回原值；素体 4.5.2 `BDSM_Pose3` 的ひざD 膝盖补偿位移也没进 PMX。用户判定为 bug。原因：IK 运行时的导出补丁（`export_hook.py` 包住 mmd_tools 的 `ExportPmx._do_execute`）在每次导出后调用 `pmx_payload.restore_source_ik_and_bone_morphs`。只要 Root 记着源 PMX（`spx_mmd_ik_source_pmx`，由 `start_live` 写入，或导入目录只有一个 PMX 时自动认定），就把所有同名骨骼表情的偏移整个换成源文件里的，IK 的目标、循环次数、单位角、链接与角度限制也换成源文件的。原意是让没改过的数据与源文件逐位相同（mmd_tools 往返有浮点舍入），但不分改没改过，Blender 里的修改一律丢掉。
+- 关键文件：`mmd_station/mmd_ik_runtime/pmx_payload.py`，`mmd_station/mmd_ik_runtime/DESIGN.md`，`tests/mmd_export_source_payload_regression.py`（新），`tests/run_blender_matrix.py`。
+- 行为：
+  - 骨骼表情：以导出结果为准（有哪些偏移、顺序都按 Blender）。每个偏移按骨骼名依次对上源文件同名表情里同一骨骼的偏移；位置在 1e-4（PMX 单位）内相同就写源值，旋转（四元数，正负号视为同一旋转）在 1e-4 弧度内相同就写源值，位置与旋转分开判断，超出的保留 Blender 的导出值。Blender 里新增的偏移、源文件没有的表情原样保留；Blender 里删掉的偏移不再从源文件补回。
+  - IK：只处理同名 IK 骨。单位角在容差内写源值；目标骨与链接骨名单都一致时，逐个链接在角度限制相同（容差内，或两边都没有限制）时写源值。目标、循环次数、链接构成不再取源文件的（循环次数由 mmd_tools 按 IK 约束迭代数换算，本身是整数）。
+  - 没改过的数据仍与源文件逐位相同；切到 canonical 绑定导出、`spx_mmd_ik_payload_restored` 标记等其余行为不变。
+- 波及：只影响记有源 PMX 的模型的 PMX 导出：之前被覆盖的修改从此进入 PMX。没有新的界面文字。
+- 验证：
+  - 新增 `mmd_export_source_payload_regression`（自己生成带 IK 与两个骨骼表情的小 PMX），并入默认矩阵。未改动的导出与源文件逐位相同且带还原标记；不经补丁的导出与源文件不同（证明确有舍入）。改动手首旋转、给另一个表情新增一个偏移、把 IK 迭代数减半后：改过的旋转与不经补丁的导出相同，同一偏移的位置仍是源值，未改动的表情逐位等于源文件，新增偏移保留，循环次数是新值，其余 IK 字段逐位等于源文件。用修改前的代码（HEAD）跑同一测试，在“改过的手首被源值覆盖”处失败。
+  - 测试每次导出前清空 Runtime Shadow：同一会话里第二次导出会走 Shadow 快速导出，沿用第一次导出的骨骼数据，改了 IK 约束的迭代数也照旧写旧的循环次数（内容指纹不含约束）。这是另一处问题，这一条没有改。
+  - 默认自包含矩阵 4.4.3 / 5.2.1 LTS / 5.3.0 共 111 / 111（37 项 × 3）；`mmd_ik_runtime_smoke`（本地 Laevatain PMX + VMD，未改动往返逐位相同）在 4.4.3 通过。本机 4.5 没有可执行文件，4.5 LTS 未测。
+  - 实际工程：庄方宜里程碑 22 经补丁导出，92 个在源文件里有对应的骨骼表情偏移中 88 个与源文件逐位相同，保留的 4 个正是用户改的 `BDSM_Pose2` 左右手首（15.04° / 19.01°）和 `BDSM_Pose3` 左右ひざD 位移；13 根 IK 骨与源文件逐位相同；与不经补丁的导出最大差 6.9e-5。
+- 版本：v1.0.4-dev，源码 Junction 直接生效，不打包 ZIP、不 push。
+
 ## 2026-12-10 - v1.0.4-dev Morph 只在明确改动时绑定；新增「解除 Morph 绑定」
 
 - 目的：用户的终末地仿渲工程改为默认用集合开关显隐，需要时再到 MMD Station 里改一下 Morph 绑定整个模型。用户要求像 mmd_tools 那样能解除绑定，并问到“打开面板再换帧就会绑定”是怎么回事。原因：Morph 编辑器面板绘制时（以及打开文件时的加载回调）会给模型建立 Morph 状态；`frame_change_post` 回调对所有有状态的 Root 求值，第一次完整求值就给所有材质 Morph 目标及其描边装输出桥（PMX Alpha）。所以只要打开过面板或打开过文件，随便换一帧整个模型就被绑定，集合里刚勾上的部件仍被桥的 Alpha 0 藏着。
@@ -841,8 +857,3 @@
 
 - 修复在 Morph 编辑器列表或详情区改名时整个插件内容消失一帧再刷新的问题。旧 `draw_morph_editor()` 把名称缓存或“表情”Display Frame 的短暂过期与 Morph 增删等结构失效混为一类，统一显示“正在读取 Morph…”并提前结束绘制；现在会独立验证稳定 UID、类型和数量结构，仅名称过期时继续完整绘制，后台 timer 再同步名称，因此文本编辑期间不再撤掉面板。
 - 名称刷新路径不再先依据含旧名称的 Display Frame 重建状态顺序，而是保留现有稳定 UID 顺序、更新 `morph_name` 后再同步各类型 Collection 与“表情”Display Frame，避免改名项被暂时当成新 Morph 并漂到末尾。真正的 Morph 增删、UID 缺失或类型结构变化仍保留“正在读取 Morph…”保护。`tests/mmd_morph_editor_regression.py` 新增改名前后结构可绘制、UID 顺序不变、材质 Collection 位置不变与 Display Frame 名称同步回归；Blender 4.4.3 focused regression 输出 `MMD_MORPH_EDITOR_REGRESSION_OK`。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
-
-## 2026-08-28 - V0.1.8 Group Morph 收集其它 Tab 勾选项
-
-- Group Morph 详情区域的 `全选 / 全不选 / 反选` 下方新增“将其它 Tab 勾选 Morph 加入当前组”。按钮读取材质、UV、骨骼、顶点四个 Tab 中当前已勾选的 Morph，按编辑器状态顺序批量加入当前活动 Group Morph，每个新 offset 的默认权重为 `1.0`；Group Tab 自身不参与收集，避免引入 Group 嵌套和循环。
-- 已存在于当前组内的相同 `morph_type + name` 自动跳过，防止重复叠加；新块插入当前活动详情行下方并激活第一条新增项。无勾选项或勾选项已全部存在时取消并给出明确提示。`tests/mmd_morph_editor_regression.py` 覆盖四类跨 Tab 收集、默认权重、重复去重及二次调用拒绝；Blender 4.4.3 focused regression 输出 `MMD_MORPH_EDITOR_REGRESSION_OK`。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。

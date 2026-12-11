@@ -12,7 +12,9 @@ The retained Python layer currently owns only:
 - synchronized Armature Modifier switching for all model meshes;
 - switching locks while physics preview is running;
 - transactional canonical binding during `mmd_tools` PMX export;
-- source IK and Bone Morph payload preservation during export.
+- source IK and Bone Morph values kept bit for bit during export wherever the
+  exported value equals the source within rounding; values edited in Blender
+  are exported as edited.
 
 The native C++ evaluator directly consumes original PMX/VMD bytes and implements
 VMD interpolation, Bone Morph, Append Transform, PMX transform-level ordering,

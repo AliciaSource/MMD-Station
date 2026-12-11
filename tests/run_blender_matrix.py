@@ -24,6 +24,7 @@ CASES = (
     "material_identity_blender", "mirror_underscore_suffix_regression",
     "mirror_vertex_group_conversion_smoke", "mmd_coordinate_adapter_test",
     "mmd_display_frame_regression", "mmd_export_profile_regression",
+    "mmd_export_source_payload_regression",
     "mmd_io_regression", "mmd_material_order_regression", "mmd_morph_editor_regression",
     "mmd_morph_unbind_regression",
     "mmd_ik_memory_undo_regression", "mmd_pose_source_regression",
