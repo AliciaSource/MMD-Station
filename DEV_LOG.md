@@ -1,5 +1,20 @@
 # Development Log
 
+## 2026-12-10 - v1.0.4-dev Morph 只在明确改动时绑定；新增「解除 Morph 绑定」
+
+- 目的：用户的终末地仿渲工程改为默认用集合开关显隐，需要时再到 MMD Station 里改一下 Morph 绑定整个模型。用户要求像 mmd_tools 那样能解除绑定，并问到“打开面板再换帧就会绑定”是怎么回事。原因：Morph 编辑器面板绘制时（以及打开文件时的加载回调）会给模型建立 Morph 状态；`frame_change_post` 回调对所有有状态的 Root 求值，第一次完整求值就给所有材质 Morph 目标及其描边装输出桥（PMX Alpha）。所以只要打开过面板或打开过文件，随便换一帧整个模型就被绑定，集合里刚勾上的部件仍被桥的 Alpha 0 藏着。
+- 关键文件：`mmd_station/mmd_morph_editor.py`（`BOUND_PROPERTY`、`_follows_frame_changes`、`_sync_camera_visibility`、`_remove_output_bridges`、`unbind_morph_root`、`SPX_OT_UnbindMorphRuntime`），`mmd_station/mmd_bone_morph_scale.py`（`remove_scale_constraints`），`mmd_station/i18n/catalog.py`，`tests/mmd_morph_unbind_regression.py`（新），`tests/run_blender_matrix.py`。
+- 行为：
+  - Root 自定义属性 `spx_morph_bound`：任何一次求值（拖滑块、0/1 按钮、VMD 导入、编辑 Morph 内容等明确操作）写 True，解除绑定写 False。换帧回调只求值 True 的 Root；从没写过该属性的 Root（旧文件）只在 Morph 状态带动画时求值，和以前带动画时一样；没有动画的旧 Root 换帧本来就不改变数值。打开文件时的 VMD 迁移对解除过绑定的 Root 不再求值。
+  - 面板头部刷新按钮旁新增「解除 Morph 绑定」（`surface_proxy.unbind_morph_runtime`）：移除模型材质及其描边材质上的输出桥，把桥前的节点接回材质输出并恢复它原来的 Alpha；调用 mmd_tools 的 `morph_slider.unbind()` 移除 Bone/UV Runtime；删除骨骼缩放约束；移除相机可见性驱动并恢复相机可见；顶点 Morph 形态键归零（带驱动的除外）。Morph 状态、数值和动画都保留；之后换帧不求值，再改任一 Morph 时重新绑定，保留的数值随之生效（Bone/UV Runtime 由换帧后的空闲定时器补装）。
+  - 相机可见性：材质渲染方式为「混合」且关掉「透明重叠」时，EEVEE 先画该物体的深度预通道，预通道不看输出桥的不透明度，被 Morph 隐藏的部件仍挡住后画的混合物体（仿渲里隐藏的裤袜在显示的膝袜上抠出皮肤色斑块）。现在给“所有材质都带输出桥、且至少一个是混合无重叠”的物体加驱动：所有桥的不透明度之和为 0 时 `visible_camera` 关闭。物体原本已关闭相机可见、或 `visible_camera` 上已有别的驱动时不加。驱动用简单表达式，不需要允许自动运行脚本。
+- 波及：只打开面板或文件、没碰 Morph 的模型，换帧时不再被整体装桥；带 Morph 动画的模型照旧。允许结构改动的材质求值多一次遍历模型网格的相机可见性检查。
+- 验证：
+  - 新增 `mmd_morph_unbind_regression`，已并入默认矩阵：只有状态时换帧不装桥；带动画时换帧装桥；混合无重叠的物体在不透明度 0 时相机不可见、1 时可见，抖动材质的物体不加驱动；解除绑定后桥全部移除、连线与上游 Alpha 恢复、驱动移除且相机可见、形态键归零、mmd_tools Runtime 与约束移除、数值和动画保留、换帧不再装桥；再改滑块重新绑定并恢复保留的数值；第二轮解绑再绑定后每个材质仍只有一个桥。
+  - 默认自包含矩阵 4.4.3 / 5.2.1 LTS / 5.3.0 共 108 / 108（36 项 × 3）；i18n 覆盖测试 5 项通过。本机 4.5 只有数据目录、没有可执行文件，4.5 LTS 未测。
+  - 终末地仿渲工程（集合模式重建）在 5.3.0 实测：两个丝袜集合都勾着、只开 `膝襪+` 绑定后，隐藏的裤袜及其描边外壳退出相机视图，画面与只勾膝袜集合逐像素相同（之前的斑块没有了）；裤袜 morph 0.5 与不装插件时物体属性「不透明度」0.5 逐像素相同；解除绑定后输出桥 0 个、驱动 0 个、相机可见，画面与不装插件两个集合都勾逐像素相同。
+- 版本：v1.0.4-dev，源码 Junction 直接生效，不打包 ZIP、不 push。
+
 ## 2026-12-08 - v1.0.4-dev 材质 Morph 输出桥：自定义渲染节点下的默认显隐与描边
 
 - 目的：用户在自定义材质（终末地仿渲）的工程里用材质 Morph 控制部件显隐，要求不管前置节点是什么，接上插件的输出桥就由插件控制，这样 VMD 里的 Morph 关键帧可以直接驱动显隐。实测发现两处偏差。一，输出桥只在某个材质 Morph 第一次取非零值时才装：没装桥之前，自定义材质不读 PMX Alpha，PMX Alpha 为 0、本应隐藏的部件照样显示。二，描边材质只在 Morph 把描边 Alpha 推离 1 时才装桥：PMX 描边 Alpha 为 0、Morph +1 显示的部件（如素体的丝袜）拖回 0 时，描边一直没装桥，本体隐藏了，描边外壳还留着。mmd_tools 的描边预览在 Morph 1 时同样一直透明。
@@ -831,13 +846,3 @@
 
 - Group Morph 详情区域的 `全选 / 全不选 / 反选` 下方新增“将其它 Tab 勾选 Morph 加入当前组”。按钮读取材质、UV、骨骼、顶点四个 Tab 中当前已勾选的 Morph，按编辑器状态顺序批量加入当前活动 Group Morph，每个新 offset 的默认权重为 `1.0`；Group Tab 自身不参与收集，避免引入 Group 嵌套和循环。
 - 已存在于当前组内的相同 `morph_type + name` 自动跳过，防止重复叠加；新块插入当前活动详情行下方并激活第一条新增项。无勾选项或勾选项已全部存在时取消并给出明确提示。`tests/mmd_morph_editor_regression.py` 覆盖四类跨 Tab 收集、默认权重、重复去重及二次调用拒绝；Blender 4.4.3 focused regression 输出 `MMD_MORPH_EDITOR_REGRESSION_OK`。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
-
-## 2026-08-28 - V0.1.8 Morph 新增项跟随活动行插入
-
-- 修复 Morph 编辑器右侧 `+` 只调用 Collection `.add()`、导致新 Morph 永远追加到当前类型末尾的问题。新增前现在会记录当前类型的蓝色活动行；创建后将新 Morph 插入该活动项正下方，并把新项设为活动行。没有当前类型的有效活动项时仍安全追加到底部。
-- 插入后继续同步插件状态顺序、各类型 Morph Collection 与“表情”Display Frame，避免界面顺序和实际 PMX Morph 提交顺序分离。`tests/mmd_morph_editor_regression.py` 新增“活动 Material Morph 下方插入、新项激活、Collection/Display Frame 同序及清理恢复”回归；Blender 4.4.3 focused regression 输出 `MMD_MORPH_EDITOR_REGRESSION_OK`。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
-
-## 2026-08-28 - V0.1.8 MMD 查看器材质名称单击选中、双击编辑
-
-- MMD 查看器材质 Tab 的“Blender 材质名”和“MMD 名称”改为与 Morph 编辑器日文名相同的标签式属性绘制：单击交由 `UIList` 激活整行，双击才进入文本编辑，避免用户想切换活动材质时意外改名；“MMD 英文名”保持现有直接编辑行为，其它选择、排序与 3D 视图定位逻辑均未改动。
-- `tests/mmd_material_order_regression.py` 新增 UI 绘制契约断言，确认前两列使用 `emboss=False`、英文名列保持原行为；Blender 4.4.3 `--factory-startup` focused regression 输出 `MMD_MATERIAL_ORDER_REGRESSION_OK`。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。

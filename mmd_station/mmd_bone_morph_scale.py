@@ -174,6 +174,17 @@ def sync_scale_constraints(root, weights, allow_structure=True):
                 bone.constraints.remove(constraint)
 
 
+def remove_scale_constraints(root):
+    """Remove every scale constraint the morph runtime added to the model."""
+    armature = api()[1](root).armature()
+    if armature is not None:
+        for bone in armature.pose.bones:
+            for constraint in list(bone.constraints):
+                if constraint.name.startswith(PREFIX):
+                    bone.constraints.remove(constraint)
+    root["spx_scale_runtime"] = False
+
+
 def identity(item):
     return {"name": item.name, "name_e": item.name_e}
 

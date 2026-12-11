@@ -57,6 +57,12 @@ RUNTIME_BOUND_PROPERTY = "spx_morph_lightweight_bound"
 RUNTIME_ERROR_PROPERTY = "spx_morph_runtime_error"
 MATERIAL_BINDINGS_CLEAN_PROPERTY = "spx_morph_material_bindings_clean"
 VERTEX_BINDINGS_CLEAN_PROPERTY = "spx_morph_vertex_bindings_clean"
+# True once an evaluation has put the morphs onto the model; False after an
+# explicit unbind. Frame changes only evaluate bound roots (and, when the
+# property was never written, roots whose morph states carry animation).
+BOUND_PROPERTY = "spx_morph_bound"
+# Marks an object whose camera visibility follows its morph opacity.
+CAMERA_VISIBILITY_PROPERTY = "spx_morph_camera_visibility"
 DETAIL_SELECTED_PROPERTY = "spx_morph_detail_selected"
 VERTEX_DETAIL_SELECTED_PROPERTY = "spx_morph_vertex_target_selected"
 UV_DETAIL_SELECTED_PROPERTY = "spx_morph_uv_target_selected"
@@ -1020,6 +1026,172 @@ def _apply_material_values(root, weights, morph_lookup):
                     base_edge_opacity,
                     (1.0, 1.0, 1.0),
                 )
+    if _STRUCTURE_ALLOWED:
+        _sync_camera_visibility(root)
+
+
+def _hidden_by_depth_prepass(material):
+    # EEVEE draws a depth prepass for blended materials without transparency
+    # overlap. The prepass ignores the bridge opacity, so a part faded to 0
+    # would still hide what lies behind it.
+    return (
+        getattr(material, "surface_render_method", "") == "BLENDED"
+        and not getattr(material, "use_transparency_overlap", True)
+    )
+
+
+def _remove_camera_visibility(mesh_object):
+    mesh_object.driver_remove("visible_camera")
+    mesh_object.visible_camera = True
+    del mesh_object[CAMERA_VISIBILITY_PROPERTY]
+
+
+def _sync_camera_visibility(root):
+    """Drive camera visibility of objects a morph can fade out completely.
+
+    Applies to objects whose every material carries an output bridge and one
+    of them draws the depth prepass: the object leaves the camera's view while
+    all its bridge opacities are 0.
+    """
+    FnModel, _Model = _mmd_api()
+    for mesh_object in FnModel.iterate_mesh_objects(root):
+        materials = [slot.material for slot in mesh_object.material_slots]
+        bridges = [
+            next(iter(_existing_output_bridges(material)), None)
+            if material is not None
+            else None
+            for material in materials
+        ]
+        wanted = (
+            bool(materials)
+            and all(bridge is not None for bridge in bridges)
+            and any(_hidden_by_depth_prepass(material) for material in materials)
+        )
+        owned = bool(mesh_object.get(CAMERA_VISIBILITY_PROPERTY, False))
+        if not wanted:
+            if owned:
+                _remove_camera_visibility(mesh_object)
+            continue
+        if owned:
+            continue
+        animation_data = mesh_object.animation_data
+        if not mesh_object.visible_camera or (
+            animation_data is not None
+            and animation_data.drivers.find("visible_camera") is not None
+        ):
+            continue
+        driver = mesh_object.driver_add("visible_camera").driver
+        driver.type = "SCRIPTED"
+        names = []
+        for index, (material, bridge) in enumerate(zip(materials, bridges)):
+            variable = driver.variables.new()
+            variable.name = f"opacity{index}"
+            variable.type = "SINGLE_PROP"
+            target = variable.targets[0]
+            target.id_type = "MATERIAL"
+            target.id = material
+            target.data_path = (
+                f'node_tree.nodes["{bridge.name}"].inputs["Opacity"].default_value'
+            )
+            names.append(variable.name)
+        driver.expression = " + ".join(names) + " > 0.0"
+        mesh_object[CAMERA_VISIBILITY_PROPERTY] = True
+
+
+def _restore_upstream_alpha(source_node):
+    if UPSTREAM_ALPHA_PROPERTY not in source_node:
+        return
+    alpha_socket = next(
+        (
+            socket
+            for socket in source_node.inputs
+            if socket.name.casefold() == "alpha" and not socket.is_linked
+        ),
+        None,
+    )
+    if alpha_socket is not None:
+        alpha_socket.default_value = float(source_node[UPSTREAM_ALPHA_PROPERTY])
+    del source_node[UPSTREAM_ALPHA_PROPERTY]
+
+
+def _remove_output_bridges(material):
+    node_tree = getattr(material, "node_tree", None)
+    if node_tree is None:
+        return 0
+    bridges = _existing_output_bridges(material)
+    for bridge in bridges:
+        surface = bridge.inputs["Surface"]
+        upstream = surface.links[0].from_socket if surface.is_linked else None
+        targets = [link.to_socket for link in bridge.outputs["Surface"].links]
+        node_tree.nodes.remove(bridge)
+        if upstream is None:
+            continue
+        _restore_upstream_alpha(upstream.node)
+        for socket in targets:
+            node_tree.links.new(upstream, socket)
+    return len(bridges)
+
+
+def _has_morph_animation(root):
+    for action, binding in _iter_animation_bindings(root.animation_data):
+        if any(
+            curve.data_path.startswith("spx_morph_states[")
+            for curve in action_fcurves(action, binding)
+        ):
+            return True
+    return False
+
+
+def _follows_frame_changes(root):
+    bound = root.get(BOUND_PROPERTY)
+    if bound is None:
+        return _has_morph_animation(root)
+    return bool(bound)
+
+
+def unbind_morph_root(root):
+    """Take off everything morph evaluation put onto the model.
+
+    Output bridges leave the materials (upstream links and alpha restored),
+    the camera-visibility drivers, the official bone/UV runtime and the bone
+    scale constraints are removed, and Vertex Morph shape keys return to 0.
+    Morph states, their values and their animation stay; frame changes no
+    longer evaluate the model until an explicit change binds it again.
+    """
+    FnModel, Model = _mmd_api()
+    _PENDING_RUNTIME_ROOTS.discard(root.name)
+    removed = 0
+    for material in _model_materials(root):
+        removed += _remove_output_bridges(material)
+        for edge_material in _edge_materials(material):
+            removed += _remove_output_bridges(edge_material)
+    if _bound_placeholder(root) is not None:
+        Model(root).morph_slider.unbind()
+    root[RUNTIME_BOUND_PROPERTY] = False
+    from .mmd_bone_morph_scale import remove_scale_constraints
+    remove_scale_constraints(root)
+    vertex_names = {
+        morph.name for morph in _morph_collection(root, "vertex_morphs")
+    }
+    for mesh_object in FnModel.iterate_mesh_objects(root):
+        if mesh_object.get(CAMERA_VISIBILITY_PROPERTY, False):
+            _remove_camera_visibility(mesh_object)
+        shape_keys = getattr(mesh_object.data, "shape_keys", None)
+        if shape_keys is None:
+            continue
+        animation_data = shape_keys.animation_data
+        driven = {
+            curve.data_path
+            for curve in (animation_data.drivers if animation_data else ())
+        }
+        for key_block in shape_keys.key_blocks:
+            if (
+                key_block.name in vertex_names
+                and key_block.path_from_id("value") not in driven
+            ):
+                key_block.value = 0.0
+    root[BOUND_PROPERTY] = False
+    return removed
 
 
 def evaluate_morph_root(root, changed_type=None, changed_uid=None, *, allow_structure=True):
@@ -1030,6 +1202,8 @@ def evaluate_morph_root(root, changed_type=None, changed_uid=None, *, allow_stru
     previous_structure_allowed = _STRUCTURE_ALLOWED
     _STRUCTURE_ALLOWED = allow_structure
     try:
+        if not root.get(BOUND_PROPERTY, False):
+            root[BOUND_PROPERTY] = True
         if changed_type is None and not _morph_states_are_current(root):
             if not _STRUCTURE_ALLOWED:
                 raise _DeferredMorphSetup()
@@ -1597,7 +1771,7 @@ def _migrate_existing_vmd_morph_animations():
                 _MUTATING = False
         for root_name in changed_roots:
             root = bpy.data.objects.get(root_name)
-            if root is not None:
+            if root is not None and root.get(BOUND_PROPERTY, True):
                 evaluate_morph_root(root)
         _tag_view3d_redraw()
     return migrated
@@ -2137,6 +2311,26 @@ class SPX_OT_RefreshMorphEditor(Operator):
             report(self, {"INFO"}, f"已补充 {restored} 个顶点 Morph")
         elif rebound:
             report(self, {"INFO"}, "已刷新 Morph 并重建 Bone/UV Runtime")
+        return {"FINISHED"}
+
+
+class SPX_OT_UnbindMorphRuntime(Operator):
+    bl_idname = "surface_proxy.unbind_morph_runtime"
+    bl_label = "解除 Morph 绑定"
+    bl_description = (
+        "移除 Morph 求值装到模型上的材质输出桥、Bone/UV Runtime、骨骼缩放约束与相机可见性驱动，"
+        "顶点 Morph 归零；Morph 数值与动画保留，换帧不再求值，再次调整 Morph 时重新绑定"
+    )
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        settings = context.scene.surface_proxy_creator
+        root = _find_root(context, settings)
+        if root is None:
+            report(self, {"ERROR"}, "找不到 MMD 模型 Root")
+            return {"CANCELLED"}
+        unbind_morph_root(root)
+        report(self, {"INFO"}, "已解除 Morph 绑定")
         return {"FINISHED"}
 
 
@@ -4064,6 +4258,7 @@ def draw_morph_editor(layout, context):
     row = layout.row(align=True)
     row.prop(settings, "morph_editor_root", text="MMD 模型")
     row.operator("surface_proxy.refresh_morph_editor", text="", icon="FILE_REFRESH")
+    row.operator(SPX_OT_UnbindMorphRuntime.bl_idname, text="", icon="UNLINKED")
     if root is None:
         layout.label(text="请选择 MMD 模型或模型内对象", icon="INFO")
         return
@@ -4219,7 +4414,7 @@ def _morph_frame_change(_scene, _depsgraph=None):
             root, "spx_morph_states"
         ):
             continue
-        if root.spx_morph_states:
+        if root.spx_morph_states and _follows_frame_changes(root):
             evaluate_morph_root(root, allow_structure=False)
 
 
@@ -4383,6 +4578,7 @@ CLASSES = (
     SPX_UL_BoneMorphOffsets,
     SPX_UL_GroupMorphOffsets,
     SPX_OT_RefreshMorphEditor,
+    SPX_OT_UnbindMorphRuntime,
     SPX_OT_CopySelectedMorphsToClipboard,
     SPX_OT_PasteMorphsFromClipboard,
     SPX_OT_AddMorph,

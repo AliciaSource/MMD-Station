@@ -25,6 +25,7 @@ CASES = (
     "mirror_vertex_group_conversion_smoke", "mmd_coordinate_adapter_test",
     "mmd_display_frame_regression", "mmd_export_profile_regression",
     "mmd_io_regression", "mmd_material_order_regression", "mmd_morph_editor_regression",
+    "mmd_morph_unbind_regression",
     "mmd_ik_memory_undo_regression", "mmd_pose_source_regression",
     "pmx_editor_drive_regression", "physics_rest_binding_regression",
     "physics_interactive_drag_regression",

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Morphs now bind a model only when a morph is changed. Opening the Morph editor or a file no longer puts output bridges onto the whole model at the next frame change; models whose morphs carry animation still follow frame changes. A new Unbind button next to the refresh button takes off everything binding put onto the model: the output bridges (each material's own nodes and alpha come back), the Bone/UV runtime, bone scale constraints and Vertex Morph values. Morph values and animation are kept, and changing a morph binds the model again. A part whose materials draw blended without transparency overlap now leaves the camera's view while its morphs fade it out completely, so in EEVEE it no longer hides what lies behind it.
+
 - Material Morph output bridges now go onto every material a Material Morph targets, and onto its outlines, at the first evaluation, showing the PMX alpha and edge alpha even at weight 0. Parts hidden by a PMX alpha of 0 stay hidden under custom render materials until a morph shows them, and their outlines (mmd_tools edge previews, or custom outlines that name their material through `spx_morph_edge_parent_uid`) appear and disappear with them.
 
 - Fix split meshes disappearing after stopping a whole-model physics preview when they sit directly in the Scene Collection. Source meshes now return to every original collection, including a scene's root collection, with their visibility restored.
