@@ -153,6 +153,11 @@ def _content_fingerprint(meshes, armature):
             if mmd_bone is not None:
                 digest.update(repr(_simple_rna_signature(mmd_bone)).encode("utf-8"))
             digest.update(repr(_matrix_signature(pose_bone.matrix_basis)).encode("utf-8"))
+            # The exporter reads the IK setup from constraints: iterations, chain,
+            # targets and the angle limits of the limit-rotation overrides.
+            digest.update(
+                repr(tuple(_simple_rna_signature(constraint) for constraint in pose_bone.constraints)).encode("utf-8")
+            )
     return digest.digest()
 
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- PMX export keeps Bone Morph and IK edits made in Blender. Models that remember their source PMX used to get every Bone Morph and the IK settings back from that file on export, so changed values were lost; now a value is taken from the source file only where it is unchanged apart from rounding, which keeps untouched data bit for bit identical to the source.
+- PMX export keeps Bone Morph and IK edits made in Blender. Models that remember their source PMX used to get every Bone Morph and the IK settings back from that file on export, so changed values were lost; now a value is taken from the source file only where it is unchanged apart from rounding, which keeps untouched data bit for bit identical to the source. A repeat export in the same session after a change to an IK constraint (iterations, angle limits, targets) is now a full export instead of reusing the bones of the previous one.
 
 - Morphs now bind a model only when a morph is changed. Opening the Morph editor or a file no longer puts output bridges onto the whole model at the next frame change; models whose morphs carry animation still follow frame changes. A new Unbind button next to the refresh button takes off everything binding put onto the model: the output bridges (each material's own nodes and alpha come back), the Bone/UV runtime, bone scale constraints and Vertex Morph values. Morph values and animation are kept, and changing a morph binds the model again. A part whose materials draw blended without transparency overlap now leaves the camera's view while its morphs fade it out completely, so in EEVEE it no longer hides what lies behind it.
 

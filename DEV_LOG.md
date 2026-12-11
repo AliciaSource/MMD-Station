@@ -1,5 +1,17 @@
 # Development Log
 
+## 2026-12-10 - v1.0.4-dev Shadow 快速导出：改了 IK 约束后回退为完整导出
+
+- 目的：上一条的回归测试发现，同一会话里第一次完整导出之后，再改 IK 约束的迭代数或旋转限制约束的角度，下一次导出仍写旧的循环次数与角度限制。用户要求顺手修掉。原因：Runtime PMX Shadow（`mmd_shadow.py`）沿用第一次完整导出的骨骼数据；模型一有改动，就用内容指纹判断能否继续走快速路径。指纹包含骨骼属性和 `mmd_bone`，却不含约束，而 mmd_tools 导出 IK 时读的正是约束：`IK` 约束的迭代数、链长、目标，`mmd_ik_limit_override` 等旋转限制约束的角度，`mmd_ik_target_override` / `mmd_ik_target_custom` 的目标。
+- 关键文件：`mmd_station/mmd_shadow.py`（`_content_fingerprint`），`tests/mmd_export_source_payload_regression.py`。
+- 行为：内容指纹加入每根姿态骨全部约束的简单 RNA 属性。约束有任何改动，下一次导出都回退为完整导出，并重新建立 Shadow；没改动时仍走快速路径。约束面板的展开、折叠也算改动，只会多一次完整导出。
+- 波及：只有模型被改动、需要比对指纹时才多算约束部分，庄方宜（831 根骨、391 个约束）多 0.025 s，整个指纹约 4 s。导出结果不变，只是不再沿用过期的 IK 数据。
+- 验证：
+  - `mmd_export_source_payload_regression` 新增 Shadow 段：第一次完整导出，未改动的第二次走快速路径且结果相同；把迭代数减半、把膝盖旋转限制的下限加 0.1 后，下一次导出是完整导出，循环次数减半，膝盖角度限制改变，大腿链接不变。修改前的代码在“改了 IK 约束后 Shadow 仍走快速路径”处失败。
+  - `mmd_shadow_regression`、`mmd_export_profile_regression` 及默认自包含矩阵 4.4.3 / 5.2.1 LTS / 5.3.0 共 111 / 111 通过。本机 4.5 没有可执行文件，4.5 LTS 未测。
+  - 庄方宜里程碑 23（不保存）：完整导出 45 s、loop 40，再导出走快速路径 14 s；把 `ひざ.L` 的 IK 迭代数翻倍后，导出回退为完整导出（48 s），loop 80；之后再导出走快速路径，loop 80。
+- 版本：v1.0.4-dev，源码 Junction 直接生效，不打包 ZIP、不 push。
+
 ## 2026-12-10 - v1.0.4-dev 导出时 IK 补丁不再用源 PMX 覆盖 Blender 里改过的骨骼表情与 IK
 
 - 目的：用户在骨骼表情里改过的数值（庄方宜 `BDSM_Pose2` 左右手首多转的 15°/19°），导出 PMX 后变回原值；素体 4.5.2 `BDSM_Pose3` 的ひざD 膝盖补偿位移也没进 PMX。用户判定为 bug。原因：IK 运行时的导出补丁（`export_hook.py` 包住 mmd_tools 的 `ExportPmx._do_execute`）在每次导出后调用 `pmx_payload.restore_source_ik_and_bone_morphs`。只要 Root 记着源 PMX（`spx_mmd_ik_source_pmx`，由 `start_live` 写入，或导入目录只有一个 PMX 时自动认定），就把所有同名骨骼表情的偏移整个换成源文件里的，IK 的目标、循环次数、单位角、链接与角度限制也换成源文件的。原意是让没改过的数据与源文件逐位相同（mmd_tools 往返有浮点舍入），但不分改没改过，Blender 里的修改一律丢掉。
@@ -852,8 +864,3 @@
 - ???? Tab ? MMD ????????????????????? `_create_proxy_mesh()`????? Mesh ??????????? `MMD Station Proxies` Collection???????????? Armature ?????? Armature ????? Collection??? MMD Armature ????
 - ????????????????????????? Joint????????? Joint???????? MMD Root ?? Collection?`rigidbodies` / `joints` ?? Empty ??????? `collection_organization.py` ???? Collection ????? `mmd_tools` ?????? Collection ??????????? MMD Root ??
 - ?? `tests/collection_organization_regression.py`?? MMD Root Collection ????? Collection ?????????????????????????????????? `COLLECTION_ORGANIZATION_REGRESSION_OK`?`tests/proxy_creation_no_overwrite_smoke.py` ????????? Collection ????? `PROXY_CREATION_NO_OVERWRITE_OK`?`py_compile` ? `git diff --check` ??????? `headless_smoke.py` ???????????????????????????? `KeyError`?`bone_physics_creator_smoke.py` ????????????????????????? V0.1.8??? Junction ???????? ZIP?? push?
-
-## 2026-08-28 - V0.1.8 Morph 改名面板闪烁与顺序保护
-
-- 修复在 Morph 编辑器列表或详情区改名时整个插件内容消失一帧再刷新的问题。旧 `draw_morph_editor()` 把名称缓存或“表情”Display Frame 的短暂过期与 Morph 增删等结构失效混为一类，统一显示“正在读取 Morph…”并提前结束绘制；现在会独立验证稳定 UID、类型和数量结构，仅名称过期时继续完整绘制，后台 timer 再同步名称，因此文本编辑期间不再撤掉面板。
-- 名称刷新路径不再先依据含旧名称的 Display Frame 重建状态顺序，而是保留现有稳定 UID 顺序、更新 `morph_name` 后再同步各类型 Collection 与“表情”Display Frame，避免改名项被暂时当成新 Morph 并漂到末尾。真正的 Morph 增删、UID 缺失或类型结构变化仍保留“正在读取 Morph…”保护。`tests/mmd_morph_editor_regression.py` 新增改名前后结构可绘制、UID 顺序不变、材质 Collection 位置不变与 Display Frame 名称同步回归；Blender 4.4.3 focused regression 输出 `MMD_MORPH_EDITOR_REGRESSION_OK`。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。

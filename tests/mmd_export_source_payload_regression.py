@@ -6,6 +6,9 @@ export hook runs. Untouched, the IK and Bone Morph values come back bit for bit
 the source's. After edits in Blender (a turned wrist, an added offset, a halved
 IK loop count) the edited values are exported as Blender has them, and every
 value that was not edited is still the source's, bit for bit.
+The runtime shadow, which serves later exports in a session from the first full
+export, falls back to a full export after an IK constraint edit, so the next
+export carries the new loop count and angle limit.
 """
 
 import math
@@ -23,6 +26,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 import mmd_station
 from mmd_station import mmd_shadow
+from mmd_station.mmd_export_profile import last_export_profile
 from mmd_tools.core import pmx
 
 
@@ -142,10 +146,11 @@ def snapshot(path):
     return {"ik": ik, "morphs": morphs}
 
 
-def export(root, path, hook=True):
-    # Every export here is a full mmd_tools export: the runtime shadow's fast
-    # path reuses the bones of an earlier export and is not what this case checks.
-    mmd_shadow.clear_runtime_shadows()
+def export(root, path, hook=True, keep_shadow=False):
+    # The payload checks run on full mmd_tools exports; the shadow section at the
+    # end keeps the shadow between its exports.
+    if not keep_shadow:
+        mmd_shadow.clear_runtime_shadows()
     source = root.get(SOURCE_KEY)
     if not hook:
         del root[SOURCE_KEY]
@@ -224,6 +229,29 @@ assert leg["loop_count"] == leg_source["loop_count"] // 2, (leg["loop_count"], l
 assert leg["target"] == leg_source["target"]
 assert leg["rotation_constraint"] == leg_source["rotation_constraint"]
 assert leg["links"] == leg_source["links"], "untouched IK limits are not the source's"
+
+# Runtime shadow: the first export in a session captures the model and an
+# unchanged model is served from it; after an IK constraint edit (a halved loop
+# count, a moved knee limit) the next export is a full one with the new values.
+mmd_shadow.clear_runtime_shadows()
+captured = export(root, folder / "shadow_full.pmx", keep_shadow=True)
+assert not last_export_profile().get("fast", False)
+served = export(root, folder / "shadow_fast.pmx", keep_shadow=True)
+assert last_export_profile().get("fast") is True, "an unchanged model was not served from the shadow"
+assert served == captured
+ik_constraints[0].iterations //= 2
+knee = armature.pose.bones["左ひざ"]
+limit = next(c for c in knee.constraints if c.type == "LIMIT_ROTATION" and not c.mute)
+axis = next(a for a in "xyz" if getattr(limit, "use_limit_" + a))
+setattr(limit, "min_" + axis, getattr(limit, "min_" + axis) + 0.1)
+bpy.context.view_layer.update()
+changed = export(root, folder / "shadow_changed.pmx", keep_shadow=True)
+assert not last_export_profile().get("fast", False), "the shadow served an export after an IK constraint edit"
+leg_before, leg_after = captured["ik"]["左足ＩＫ"], changed["ik"]["左足ＩＫ"]
+assert leg_after["loop_count"] == leg_before["loop_count"] // 2, (leg_after["loop_count"], leg_before["loop_count"])
+assert leg_after["links"][0] != leg_before["links"][0], "the moved knee limit did not reach the export"
+assert leg_after["links"][1] == leg_before["links"][1]
+mmd_shadow.clear_runtime_shadows()
 
 print("MMD_EXPORT_SOURCE_PAYLOAD_OK", "plain_rounding", sum(
     1 for name in source["morphs"] for a, b in zip(plain["morphs"][name], source["morphs"][name]) if a != b
