@@ -1202,12 +1202,12 @@ def evaluate_morph_root(root, changed_type=None, changed_uid=None, *, allow_stru
     previous_structure_allowed = _STRUCTURE_ALLOWED
     _STRUCTURE_ALLOWED = allow_structure
     try:
-        if not root.get(BOUND_PROPERTY, False):
-            root[BOUND_PROPERTY] = True
         if changed_type is None and not _morph_states_are_current(root):
             if not _STRUCTURE_ALLOWED:
                 raise _DeferredMorphSetup()
             ensure_morph_states(root)
+        if not root.get(BOUND_PROPERTY, False):
+            root[BOUND_PROPERTY] = True
         morph_lookup = _morph_lookup(root)
         changed_state = next(
             (state for state in root.spx_morph_states if state.uid == changed_uid),
