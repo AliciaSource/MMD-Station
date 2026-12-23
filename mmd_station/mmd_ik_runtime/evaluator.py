@@ -2,7 +2,6 @@ from ..blender_compat import action_fcurves, assign_action, bone_selected
 from ..execution_guard import scene_access_allowed
 from dataclasses import dataclass, field
 from pathlib import Path
-import tempfile
 
 import bpy
 from bpy.app.handlers import persistent
@@ -14,18 +13,27 @@ from .coordinates import (
     mmd_position_to_blender,
 )
 from .ffi import NativeBoneSolver
+from .model_definition import (
+    bone_settings,
+    export_bones,
+    is_source_definition,
+    source_bones,
+)
 from .runtime import (
     MMDIKRuntimeError,
     canonical_armature,
     refresh_bindings,
+    restore_owned_constraints,
     runtime_state,
-    set_action_input,
     set_owned_bones,
 )
 from .vmd_hook import SOURCE_FRAME_KEY, SOURCE_VMD_KEY
+from .vmd_motion import VmdMotion, ik_toggle, ik_toggle_keys, rotation_channel
 
 
 _SESSIONS = {}
+CURRENT_MODEL = "<current model>"
+ACTION_SEEN_KEY = "mmd_station_ik_seen"
 
 
 @dataclass
@@ -348,6 +356,13 @@ def _matrix_near_identity(matrix, tolerance=1.0e-6):
     ) < tolerance
 
 
+def _same_pose(first, second, tolerance=1.0e-5):
+    """A pose written back from its matrix comes out a rounding away from it."""
+    return first == second or all(
+        abs(a - b) < tolerance for left, right in zip(first, second) for a, b in zip(left, right)
+    )
+
+
 def _cleared_pose_snapshot(canonical, output_basis):
     changed = []
     for name, output in output_basis.items():
@@ -366,21 +381,68 @@ def _cleared_pose_snapshot(canonical, output_basis):
     }
 
 
-def _action_frame_signature(canonical, frame):
-    action = canonical.animation_data.action if canonical.animation_data else None
-    if action is None:
-        return ()
-    values = []
-    for curve in action_fcurves(action, canonical):
-        if not curve.data_path.startswith('pose.bones["'):
-            continue
-        for point in curve.keyframe_points:
-            if abs(float(point.co.x) - float(frame)) < 1.0e-6:
-                values.append(
-                    (curve.data_path, int(curve.array_index), float(point.co.y))
-                )
-                break
-    return tuple(values)
+def _current_action(armature):
+    return armature.animation_data.action if armature.animation_data else None
+
+
+def _motion_key(armature):
+    """The VMD the action of the armature came from and the frame it starts at."""
+    action = _current_action(armature)
+    path = str(action.get(SOURCE_VMD_KEY, "")) if action is not None else ""
+    if not path or not Path(path).is_file():
+        return "", 1
+    return path, int(action.get(SOURCE_FRAME_KEY, 1))
+
+
+def _pose_curves(armature):
+    return {
+        (curve.data_path, curve.array_index): curve
+        for curve in action_fcurves(_current_action(armature), armature)
+    }
+
+
+def _key_at(curve, frame):
+    """The key of a curve at a frame, None without one."""
+    points = curve.keyframe_points
+    low, high = 0, len(points)
+    while low < high:
+        middle = (low + high) // 2
+        if points[middle].co.x < frame - 1.0e-4:
+            low = middle + 1
+        else:
+            high = middle
+    if low < len(points) and abs(points[low].co.x - frame) < 1.0e-4:
+        return points[low]
+    return None
+
+
+def _mmd_name(pose_bone):
+    return pose_bone.mmd_bone.name_j or pose_bone.name
+
+
+def _ik_control_bones(armature):
+    """The bones carrying an MMD IK: what the IK constraints point at, or the parent of
+    the helper bone mmd_tools puts in between."""
+    names = set()
+    for pose_bone in armature.pose.bones:
+        for constraint in pose_bone.constraints:
+            if constraint.type != "IK" or constraint.target != armature:
+                continue
+            control = armature.pose.bones.get(constraint.subtarget)
+            if control is not None and control.mmd_shadow_bone_type == "IK_TARGET":
+                control = control.parent
+            if control is not None:
+                names.add(control.name)
+    return frozenset(names)
+
+
+def _shared_parents(armature, names):
+    """Bones all the given ones hang from: moving one carries the whole chain along."""
+    shared = None
+    for name in names:
+        parents = {bone.name for bone in armature.pose.bones[name].parent_recursive}
+        shared = parents if shared is None else shared & parents
+    return shared or set()
 
 
 def _basis_channel_values(pose_bone, basis, channel):
@@ -399,41 +461,28 @@ def _basis_channel_values(pose_bone, basis, channel):
     return None
 
 
-def _export_current_pmx(root, vmd_path=None):
-    selected = tuple(bpy.context.selected_objects)
-    active = bpy.context.view_layer.objects.active
-    mode = active.mode if active is not None else "OBJECT"
-    if active is not None and mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
-    try:
-        for obj in bpy.context.selected_objects:
-            obj.select_set(False)
-        root.hide_set(False)
-        root.select_set(True)
-        bpy.context.view_layer.objects.active = root
-        with tempfile.TemporaryDirectory(prefix="mmd-native-live-") as directory:
-            path = Path(directory) / "current_model.pmx"
-            result = bpy.ops.mmd_tools.export_pmx(
-                filepath=str(path),
-                scale=12.5,
-                copy_textures_mode="NONE",
-                fix_bone_order=False,
-                sort_materials=False,
-                sort_vertices="NONE",
-            )
-            if result != {"FINISHED"} or not path.is_file():
-                raise MMDIKRuntimeError("无法自动生成 native 求值所需的 PMX 定义")
-            return NativeBoneSolver(path, vmd_path)
-    finally:
-        for obj in bpy.context.selected_objects:
-            obj.select_set(False)
-        for obj in selected:
-            if obj.name in bpy.context.view_layer.objects:
-                obj.select_set(True)
-        if active is not None and active.name in bpy.context.view_layer.objects:
-            bpy.context.view_layer.objects.active = active
-            if mode != "OBJECT":
-                bpy.ops.object.mode_set(mode=mode)
+def _build_solver(root, canonical, state, names, vmd_path):
+    """The solver and where its bones are from: the source PMX, or the current model
+    when there is none or its bones and IK settings were changed in Blender."""
+    source_path = _resolve_live_source_path(root)
+    solver = None
+    scale = 0.08
+    if source_path.is_file():
+        solver = NativeBoneSolver(source_path, vmd_path)
+        mapping = _bone_map(canonical, solver)
+        if not any(item is not None for item in mapping):
+            solver.close()
+            raise MMDIKRuntimeError("当前模型与 native PMX 骨名完全不匹配")
+        scale = _infer_scale(mapping, solver)
+    restore_owned_constraints(canonical, state)
+    if solver is not None:
+        mmd_names = {_mmd_name(canonical.pose.bones[name]) for name in names}
+        _data, bones = export_bones(root, canonical, 1.0 / scale, physics=False)
+        if is_source_definition(source_bones(source_path), bones, mmd_names):
+            return solver, str(source_path)
+        solver.close()
+    data, _bones = export_bones(root, canonical, 1.0 / scale)
+    return NativeBoneSolver(data, vmd_path), CURRENT_MODEL
 
 
 @dataclass
@@ -462,8 +511,19 @@ class Session:
     output_basis: dict = field(default_factory=dict)
     presented_basis: dict = field(default_factory=dict)
     suspended: bool = False
+    # The action no longer is the VMD the solver holds.
     action_input: bool = False
-    action_signature: tuple = ()
+    motion: VmdMotion | None = None
+    motion_key: tuple = ("", 1)
+    action_pointer: int = 0
+    # IK switches: solver index, bone and the keys of the switch.
+    ik_switches: tuple = ()
+    # Bones the IK depends on that nothing animates: they stay where they are posed.
+    unkeyed_bones: tuple = ()
+    edited_bone: str = ""
+    # The last evaluation took the pose from Blender, not from the VMD.
+    from_blender: bool = False
+    bone_settings: tuple = ()
     solver_matrices: dict = field(default_factory=dict)
     desired_pose: dict = field(default_factory=dict)
     output_indices: tuple | None = None
@@ -496,20 +556,175 @@ class Session:
         cleared = _cleared_pose_snapshot(canonical, self.presented_basis)
         if cleared is not None:
             self.input_basis = cleared
+            self.pose_override = True
         else:
+            curves = None
             for name, output in self.presented_basis.items():
                 pose_bone = canonical.pose.bones.get(name)
                 source = self.input_basis.get(name)
-                if pose_bone is None or source is None or pose_bone.matrix_basis == output:
+                if (
+                    pose_bone is None
+                    or source is None
+                    or _same_pose(pose_bone.matrix_basis, output)
+                ):
                     continue
-                delta = output.inverted_safe() @ pose_bone.matrix_basis
-                self.input_basis[name] = source @ delta
-        self.pose_override = True
+                if curves is None:
+                    curves = _pose_curves(canonical)
+                if self._is_animated_pose(pose_bone, curves, scene.frame_current_final):
+                    self.input_basis[name] = pose_bone.matrix_basis.copy()
+                    continue
+                self.input_basis[name] = source @ (
+                    output.inverted_safe() @ pose_bone.matrix_basis
+                )
+                self.pose_override = True
         self.input_signature = signature
         return True
 
-    def _apply_output(self, runtime, update=True):
-        preserved = _transform_modal_pose_matrices(runtime)
+    @staticmethod
+    def _is_animated_pose(pose_bone, curves, frame):
+        """Whether a bone stands where its curves put it: Blender evaluated the action
+        again, which is the motion and not somebody posing the bone."""
+        path = pose_bone.path_from_id()
+        animated = False
+        for channel in ("location", rotation_channel(pose_bone)):
+            for index, value in enumerate(getattr(pose_bone, channel)):
+                curve = curves.get((f"{path}.{channel}", index))
+                if curve is None:
+                    continue
+                if abs(curve.evaluate(frame) - value) > 1.0e-5:
+                    return False
+                animated = True
+        return animated
+
+    def read_action(self, canonical):
+        """Look at the action again after it was edited or replaced."""
+        curves = _pose_curves(canonical)
+        action = _current_action(canonical)
+        self.action_pointer = action.as_pointer() if action is not None else 0
+        pose_bones = canonical.pose.bones
+        controls = _ik_control_bones(canonical)
+        self.ik_switches = tuple(
+            (self.bone_indices[name], name, ik_toggle_keys(curves, pose_bones[name]))
+            for name in sorted(controls)
+            if name in self.bone_indices
+        )
+        names = [
+            name for name in self.input_bone_names | controls
+            if not pose_bones[name].is_mmd_shadow_bone
+        ]
+        shared = _shared_parents(canonical, self.output_bone_names() | controls)
+        keyed = {path.rpartition(".")[0] for path, _index in curves}
+        self.unkeyed_bones = tuple(
+            name for name in names
+            if name not in shared and pose_bones[name].path_from_id() not in keyed
+        )
+        # The bone found edited last time comes first: it mostly still is.
+        names.sort(key=lambda name: name != self.edited_bone)
+        self.edited_bone = next(
+            (
+                name for name in names
+                if self.source_vmd and not self.motion.matches(
+                    curves, pose_bones[name], _mmd_name(pose_bones[name]),
+                    self.blender_start, self.scale,
+                )
+            ),
+            "",
+        )
+        self.action_input = bool(self.edited_bone)
+
+    def load_motion(self, canonical):
+        """Give the solver the motion the armature has now."""
+        self.motion_key = _motion_key(canonical)
+        self.vmd_path, self.blender_start = self.motion_key
+        self.source_vmd = bool(self.vmd_path)
+        self.motion = VmdMotion(self.vmd_path) if self.source_vmd else None
+        self.solver.set_motion(self.vmd_path)
+        self.last_vmd_frame = None
+        self.solver_matrices.clear()
+        self.read_action(canonical)
+
+    def follow_action(self, canonical, edited):
+        if self.motion_key != _motion_key(canonical):
+            self.load_motion(canonical)
+            return True
+        action = _current_action(canonical)
+        if edited or self.action_pointer != (action.as_pointer() if action is not None else 0):
+            self.read_action(canonical)
+            return True
+        return False
+
+    def reads_vmd(self, canonical, frame):
+        """Whether the pose at a frame is the one in the VMD file."""
+        if (
+            not self.source_vmd
+            or self.pose_override
+            or self.action_input
+            or frame < self.blender_start
+        ):
+            return False
+        pose_bones = canonical.pose.bones
+        return all(
+            ik_toggle(pose_bones[name], keys, frame)
+            == self.motion.ik_enabled(
+                _mmd_name(pose_bones[name]), self.vmd_start + frame - self.blender_start
+            )
+            for _index, name, keys in self.ik_switches
+        ) and all(
+            _matrix_near_identity(self.input_basis[name])
+            for name in self.unkeyed_bones
+            if name in self.input_basis
+        )
+
+    def solve(self, canonical, frame):
+        """Evaluate the solver for the pose in input_basis at a Blender frame."""
+        target = float(
+            self.vmd_start + frame - self.blender_start if self.source_vmd else frame
+        )
+        if self.reads_vmd(canonical, frame):
+            self.solver.end_live_input()
+            if self.from_blender or self.last_vmd_frame is None or target < self.last_vmd_frame:
+                self.solver.reset()
+                first = int(self.vmd_start)
+            else:
+                first = int(self.last_vmd_frame) + 1
+            for step in range(first, int(target) + 1):
+                self.solver.evaluate(float(step))
+            if target != int(target):
+                self.solver.evaluate(target)
+            self.from_blender = False
+        else:
+            _submit_live_pose(self, canonical)
+            for index, name, keys in self.ik_switches:
+                self.solver.set_live_ik_enabled(
+                    index, ik_toggle(canonical.pose.bones[name], keys, frame)
+                )
+            self.solver.evaluate(target)
+            self.from_blender = True
+        self.last_vmd_frame = target
+
+    def solve_copy(self, armature, frame):
+        """Offline: the armature, a copy of the model's, stands in the motion's pose of
+        this frame. Put the IK result on it."""
+        self.input_basis = {
+            pose_bone.name: pose_bone.matrix_basis.copy()
+            for pose_bone in armature.pose.bones
+        }
+        self.solve(armature, frame)
+        self._write_output(armature, force=True)
+
+    def restore_copy(self, armature):
+        """Take the IK result off the copy again before the next frame's pose."""
+        output_names = self.output_bone_names()
+        for name, matrix in self.input_basis.items():
+            if name in output_names:
+                armature.pose.bones[name].matrix_basis = matrix
+
+    def _write_output(self, runtime, force=False):
+        """Pose the IK chains the way the solver has them; the bones written.
+
+        A bone whose evaluated matrix already is the wanted one is left alone, unless
+        force says that the matrices were not evaluated since the pose changed.
+        """
         indices = (
             range(len(self.mapping))
             if self.output_indices is None
@@ -544,10 +759,11 @@ class Session:
         for index, pose_bone in mapped:
             parent = pose_bone.parent
             if parent is None:
-                needs_write = pose_bone.matrix != desired[pose_bone.name]
+                needs_write = force or pose_bone.matrix != desired[pose_bone.name]
             else:
                 needs_write = (
-                    parent.name in changed
+                    force
+                    or parent.name in changed
                     or pose_bone.matrix != desired[pose_bone.name]
                 )
             if not needs_write:
@@ -567,6 +783,11 @@ class Session:
             if pose_bone.matrix_basis != basis:
                 pose_bone.matrix_basis = basis
                 changed.add(pose_bone.name)
+        return mapped
+
+    def _apply_output(self, runtime, update=True):
+        preserved = _transform_modal_pose_matrices(runtime)
+        mapped = self._write_output(runtime)
         for name, matrix in sorted(
             preserved.items(),
             key=lambda item: len(runtime.pose.bones[item[0]].parent_recursive),
@@ -591,9 +812,6 @@ class Session:
             bpy.context.scene,
             self.input_bone_names,
         )
-        self.action_signature = _action_frame_signature(
-            runtime, bpy.context.scene.frame_current
-        )
 
     def sync_output_pose(self, canonical, scene):
         output_names = self.output_bone_names()
@@ -612,42 +830,52 @@ class Session:
             scene,
             self.input_bone_names,
         )
-        self.action_signature = _action_frame_signature(
-            canonical, scene.frame_current
-        )
 
     def repair_current_action_keys(self, canonical, frame):
-        action = canonical.animation_data.action if canonical.animation_data else None
-        if action is None:
-            self.action_signature = ()
-            return False
-        paths = {
-            pose_bone.path_from_id(): pose_bone
-            for pose_bone in canonical.pose.bones
-        }
+        """Keys just made from the shown pose hold the IK result. Give them the pose the
+        IK started from; keys with any other value are the user's."""
         changed = False
-        for curve in action_fcurves(action, canonical):
-            owner_path, separator, channel = curve.data_path.rpartition(".")
-            pose_bone = paths.get(owner_path) if separator else None
-            basis = self.input_basis.get(pose_bone.name) if pose_bone else None
-            values = (
-                _basis_channel_values(pose_bone, basis, channel)
-                if basis is not None
-                else None
-            )
-            if values is None or curve.array_index >= len(values):
+        curves = None
+        for name, shown in self.output_basis.items():
+            pose_bone = canonical.pose.bones.get(name)
+            source = self.input_basis.get(name)
+            if pose_bone is None or source is None or source == shown:
                 continue
-            for point in curve.keyframe_points:
-                if abs(float(point.co.x) - float(frame)) >= 1.0e-6:
+            if curves is None:
+                curves = _pose_curves(canonical)
+            path = pose_bone.path_from_id()
+            for channel in ("location", rotation_channel(pose_bone), "scale"):
+                shown_values = _basis_channel_values(pose_bone, shown, channel)
+                keys = [
+                    _key_at(curve, frame) if curve is not None else None
+                    for curve in (
+                        curves.get((f"{path}.{channel}", index))
+                        for index in range(len(shown_values))
+                    )
+                ]
+                held = [
+                    (key, index) for index, key in enumerate(keys) if key is not None
+                ]
+                sign = next(
+                    (
+                        sign
+                        for sign in (1.0, -1.0)[: 2 if channel == "rotation_quaternion" else 1]
+                        if all(
+                            abs(key.co.y - sign * shown_values[index]) < 1.0e-5
+                            for key, index in held
+                        )
+                    ),
+                    None,
+                )
+                if not held or sign is None:
                     continue
-                expected = float(values[curve.array_index])
-                if abs(float(point.co.y) - expected) > 1.0e-7:
-                    point.co.y = expected
-                    changed = True
-                break
+                values = _basis_channel_values(pose_bone, source, channel)
+                for key, index in held:
+                    if abs(key.co.y - sign * values[index]) > 1.0e-5:
+                        key.co.y = sign * values[index]
+                        changed = True
         if changed:
-            action.update_tag()
-        self.action_signature = _action_frame_signature(canonical, frame)
+            _current_action(canonical).update_tag()
         return changed
 
     def restore_input(self, update=True):
@@ -676,7 +904,8 @@ class Session:
             if self.live:
                 self.restore_input(update=False)
             _restore_constraints(runtime, self.muted_constraints)
-            if runtime.animation_data is not None:
+            # A live takeover leaves the action to the user.
+            if not self.live and runtime.animation_data is not None:
                 assign_action(runtime.animation_data, self.original_action)
             runtime.update_tag(refresh={"OBJECT"})
             if update:
@@ -706,7 +935,12 @@ class Session:
         self.last_vmd_frame = target
         self._apply_output(runtime)
 
-    def evaluate_live(self, scene, update=True):
+    def evaluate_live(self, scene, update=True, fresh=False):
+        """Put the IK result of the scene's frame on the armature.
+
+        fresh: Blender just evaluated the action on the pose the IK started from, so
+        what stands there is the motion even if the frame is the same as before.
+        """
         if self.updating or self.suspended:
             return float(scene.frame_current)
         runtime = bpy.data.objects.get(self.runtime_name)
@@ -722,51 +956,41 @@ class Session:
             )
             current_frame = (int(scene.frame_current), float(scene.frame_subframe))
             previous_frame = self.input_signature[:2] if self.input_signature else None
-            new_frame = previous_frame != current_frame
-            was_override = self.pose_override
-            if not self.input_basis or new_frame:
+            fresh = fresh or previous_frame != current_frame
+            if not self.input_basis or fresh:
                 self.input_basis = {
                     pose_bone.name: pose_bone.matrix_basis.copy()
                     for pose_bone in canonical.pose.bones
                 }
-            if self.source_vmd and new_frame:
+            if self.source_vmd and fresh:
                 self.pose_override = False
-            elif not new_frame and signature != self.input_signature:
+            elif not fresh and signature != self.input_signature:
                 self._capture_external_pose(canonical, scene)
-            target = self.target_frame(scene) if self.source_vmd else float(scene.frame_current)
-            if self.source_vmd and not self.pose_override and not self.action_input:
-                self.solver.end_live_input()
-                if was_override or self.last_vmd_frame is None or target < self.last_vmd_frame:
-                    self.solver.reset()
-                    first = int(self.vmd_start)
-                else:
-                    first = int(self.last_vmd_frame) + 1
-                for frame in range(first, int(target) + 1):
-                    self.solver.evaluate(float(frame))
-                if target != int(target):
-                    self.solver.evaluate(float(target))
-            else:
-                _submit_live_pose(self, canonical)
-                self.solver.evaluate(float(target))
-            self.last_vmd_frame = float(target)
+            self.solve(canonical, scene.frame_current_final)
             self._apply_output(runtime, update=update)
         finally:
             self.updating = False
         return float(scene.frame_current)
 
+    def _submit_exact_input(self):
+        """Hand the solver the pose of the scene's frame for a direct evaluation."""
+        if not self.live:
+            return
+        canonical = bpy.data.objects.get(self.canonical_name)
+        if canonical is None:
+            raise MMDIKRuntimeError("MMD native 控制骨架已丢失")
+        scene = bpy.context.scene
+        self._capture_external_pose(canonical, scene)
+        if self.reads_vmd(canonical, scene.frame_current_final):
+            self.solver.end_live_input()
+        else:
+            _submit_live_pose(self, canonical)
+
     def evaluate_exact(self, frame, apply_output=True):
         runtime = bpy.data.objects.get(self.runtime_name)
         if runtime is None:
             raise MMDIKRuntimeError("MMD IK Runtime Armature 已丢失")
-        if self.live:
-            canonical = bpy.data.objects.get(self.canonical_name)
-            if canonical is None:
-                raise MMDIKRuntimeError("MMD native 控制骨架已丢失")
-            self._capture_external_pose(canonical, bpy.context.scene)
-            if self.source_vmd and not self.pose_override and not self.action_input:
-                self.solver.end_live_input()
-            else:
-                _submit_live_pose(self, canonical)
+        self._submit_exact_input()
         frame = max(float(self.vmd_start), float(frame))
         if self.last_vmd_frame is not None and frame < self.last_vmd_frame:
             self.solver.reset()
@@ -781,15 +1005,7 @@ class Session:
         runtime = bpy.data.objects.get(self.runtime_name)
         if runtime is None:
             raise MMDIKRuntimeError("MMD IK Runtime Armature 已丢失")
-        if self.live:
-            canonical = bpy.data.objects.get(self.canonical_name)
-            if canonical is None:
-                raise MMDIKRuntimeError("MMD native 控制骨架已丢失")
-            self._capture_external_pose(canonical, bpy.context.scene)
-            if self.source_vmd and not self.pose_override and not self.action_input:
-                self.solver.end_live_input()
-            else:
-                _submit_live_pose(self, canonical)
+        self._submit_exact_input()
         frame = max(float(self.vmd_start), float(frame))
         if self.last_vmd_frame is not None and frame < self.last_vmd_frame:
             self.solver.reset()
@@ -865,48 +1081,27 @@ def start_live(root, input_basis=None, update=True):
     if not state or not state.get("enabled") or canonical is None:
         raise MMDIKRuntimeError("请先启用 MMD IK 兼容")
     stop(root)
-    source_path = _resolve_live_source_path(root)
-    action = canonical.animation_data.action if canonical.animation_data else None
-    source_vmd = Path(str(action.get(SOURCE_VMD_KEY, ""))) if action is not None else Path()
-    has_source_vmd = bool(action is not None and source_vmd.is_file())
-    if source_path.is_file():
-        solver = NativeBoneSolver(source_path, source_vmd if has_source_vmd else None)
-    else:
-        solver = _export_current_pmx(root, source_vmd if has_source_vmd else None)
-    mapping = _bone_map(canonical, solver)
-    matched = sum(item is not None for item in mapping)
-    if not matched:
-        solver.close()
-        raise MMDIKRuntimeError("当前模型与 native PMX 骨名完全不匹配")
-    scale = _infer_scale(mapping, solver)
     owned_bones = _ik_output_bone_names(canonical)
     input_bones = _ik_input_bone_names(canonical, owned_bones)
-    output_indices = tuple(
-        index
-        for index, pose_bone in enumerate(mapping)
-        if pose_bone is not None and pose_bone.name in owned_bones
-    )
+    vmd_path, blender_start = motion_key = _motion_key(canonical)
+    solver, pmx_path = _build_solver(root, canonical, state, input_bones, vmd_path)
     muted = set_owned_bones(root, owned_bones)
-    session = Session(
-        root_name=root.name,
-        runtime_name=canonical.name,
-        pmx_path=str(source_path) if source_path.is_file() else "<current model>",
-        vmd_path=str(source_vmd) if has_source_vmd else "",
-        blender_start=int(action.get(SOURCE_FRAME_KEY, 1)) if has_source_vmd else 1,
-        vmd_start=0,
-        solver=solver,
-        mapping=mapping,
-        scale=scale,
-        muted_constraints=muted,
-        original_action=None,
-        canonical_name=canonical.name,
-        live=True,
-        source_vmd=has_source_vmd,
-        action_input=bool(state.get("action_input", False)),
-        output_indices=output_indices,
+    session = _live_session(
+        root,
+        canonical,
+        solver,
+        output_names=owned_bones,
         input_bone_names=input_bones,
+        pmx_path=pmx_path,
+        vmd_path=vmd_path,
+        blender_start=blender_start,
+        source_vmd=bool(vmd_path),
+        motion=VmdMotion(vmd_path) if vmd_path else None,
+        motion_key=motion_key,
+        muted_constraints=muted,
+        bone_settings=bone_settings(canonical, input_bones),
         definition_signature=(
-            _current_model_definition(root, canonical) if not source_path.is_file() else ()
+            _current_model_definition(root, canonical) if pmx_path == CURRENT_MODEL else ()
         ),
         runtime_session_id=state.get("session_id", ""),
         input_basis={
@@ -921,15 +1116,66 @@ def start_live(root, input_basis=None, update=True):
             )
         },
     )
+    _SESSIONS[root.name] = session
+    session.evaluate_live(bpy.context.scene, update=update)
+    return sum(item is not None for item in session.mapping), solver.count, session.scale
+
+
+def _live_session(root, armature, solver, output_names, **values):
+    mapping = _bone_map(armature, solver)
+    if not any(item is not None for item in mapping):
+        solver.close()
+        raise MMDIKRuntimeError("当前模型与 native PMX 骨名完全不匹配")
+    session = Session(
+        root_name=root.name,
+        runtime_name=armature.name,
+        canonical_name=armature.name,
+        vmd_start=0,
+        solver=solver,
+        mapping=mapping,
+        scale=_infer_scale(mapping, solver),
+        original_action=None,
+        live=True,
+        output_indices=tuple(
+            index
+            for index, pose_bone in enumerate(mapping)
+            if pose_bone is not None and pose_bone.name in output_names
+        ),
+        **values,
+    )
     for index, pose_bone in enumerate(mapping):
         if pose_bone is None:
             continue
         session.bone_indices[pose_bone.name] = index
         for alias in _pose_bone_name(pose_bone):
             session.bone_indices.setdefault(alias, index)
-    _SESSIONS[root.name] = session
-    session.evaluate_live(bpy.context.scene, update=update)
-    return matched, solver.count, scale
+    session.read_action(armature)
+    return session
+
+
+def open_copy(root, armature):
+    """The takeover of a model for a copy of its armature that is posed frame by frame
+    without the scene (Session.solve_copy). The caller closes the solver. None while
+    the model is not taken over."""
+    live = _SESSIONS.get(root.name) if root is not None else None
+    if live is None or not live.live:
+        return None
+    session = _live_session(
+        root,
+        armature,
+        live.solver.duplicate(),
+        output_names=live.output_bone_names(),
+        input_bone_names=live.input_bone_names,
+        pmx_path=live.pmx_path,
+        vmd_path=live.vmd_path,
+        blender_start=live.blender_start,
+        source_vmd=live.source_vmd,
+        motion=live.motion,
+        motion_key=live.motion_key,
+        muted_constraints=[],
+        input_basis={name: matrix.copy() for name, matrix in live.input_basis.items()},
+    )
+    return session
 
 
 def stop(root, update=True):
@@ -949,13 +1195,24 @@ def is_live(root):
     return session is not None and session.live
 
 
-def enable_action_input(root):
+def refresh_action(root):
+    """Look at the action again after an operator edited its keys."""
+    session = _SESSIONS.get(root.name) if root is not None else None
+    canonical = bpy.data.objects.get(session.canonical_name) if session else None
+    if canonical is None or not session.live:
+        return False
+    session.follow_action(canonical, edited=True)
+    return True
+
+
+def owned_bone_names(root):
+    """Bones whose pose is the result of the IK takeover. Whoever puts an earlier pose
+    back on the armature leaves them out: written back they would count as posed by
+    hand, and the takeover works them out from the rest of the pose anyway."""
     session = _SESSIONS.get(root.name) if root is not None else None
     if session is None or not session.live:
-        return False
-    session.action_input = True
-    set_action_input(root, True)
-    return True
+        return frozenset()
+    return session.output_bone_names()
 
 
 def replay_live(root, scene=None):
@@ -1053,9 +1310,10 @@ def resume_sessions_after_undo_redo(scene=None):
             not source_path.is_file()
             and canonical is not None
             and session.definition_signature == _current_model_definition(root, canonical)
-            if session.pmx_path == "<current model>"
+            if session.pmx_path == CURRENT_MODEL
             else source_path.is_file()
             and source_path.resolve() == Path(session.pmx_path).resolve()
+            and session.bone_settings == bone_settings(canonical, session.input_bone_names)
         )
         if (
             not session.live
@@ -1143,7 +1401,6 @@ def resume_sessions_after_undo_redo(scene=None):
             if preserve_cleared_input
             else ()
         )
-        session.action_signature = ()
         session.solver_matrices.clear()
         session.desired_pose.clear()
         session.external_transforms.clear()
@@ -1152,6 +1409,7 @@ def resume_sessions_after_undo_redo(scene=None):
         session.solver.reset()
         session.solver.clear_external_transforms()
         session.suspended = False
+        session.follow_action(canonical, edited=True)
         session.evaluate_live(scene, update=False)
     if rebuild_required:
         rebuild_enabled_sessions()
@@ -1217,15 +1475,35 @@ def _frame_change_pre(scene, _depsgraph=None):
             session.close()
 
 
+def _action_edited(armature, depsgraph):
+    """Whether the action was edited since the last look at it.
+
+    Every frame change reports all actions as updated. An edit is what makes Blender
+    copy the action for evaluation again, which drops the mark left on the copy."""
+    action = _current_action(armature)
+    if action is None or depsgraph is None:
+        return depsgraph is None
+    evaluated = action.evaluated_get(depsgraph)
+    if not evaluated.is_evaluated:
+        return depsgraph.id_type_updated("ACTION")
+    if evaluated.get(ACTION_SEEN_KEY):
+        return False
+    evaluated[ACTION_SEEN_KEY] = True
+    return True
+
+
 @persistent
-def _frame_change_post(scene, _depsgraph=None):
+def _frame_change_post(scene, depsgraph=None):
     if not scene_access_allowed():
         return
     for root_name, session in tuple(_SESSIONS.items()):
         if not session.live or session.updating or session.suspended:
             continue
         try:
-            session.evaluate_live(scene)
+            canonical = bpy.data.objects.get(session.canonical_name)
+            if canonical is not None:
+                session.follow_action(canonical, _action_edited(canonical, depsgraph))
+            session.evaluate_live(scene, fresh=True)
         except Exception as error:
             print(f"MMD native live evaluator stopped for {root_name}: {error}")
             _SESSIONS.pop(root_name, None)
@@ -1233,7 +1511,7 @@ def _frame_change_post(scene, _depsgraph=None):
 
 
 @persistent
-def _depsgraph_update_post(scene, _depsgraph=None):
+def _depsgraph_update_post(scene, depsgraph=None):
     if not scene_access_allowed():
         return
     stale = []
@@ -1245,20 +1523,21 @@ def _depsgraph_update_post(scene, _depsgraph=None):
         if root is None or canonical is None:
             stale.append(root_name)
             continue
-        signature = _live_input_signature(
-            canonical,
-            scene,
-            session.input_bone_names,
-        )
-        action_signature = _action_frame_signature(canonical, scene.frame_current)
-        action_changed = action_signature != session.action_signature
-        if action_changed:
-            session.repair_current_action_keys(canonical, scene.frame_current)
-            session.action_input = True
-            set_action_input(root, True)
-        if signature == session.input_signature and not action_changed:
-            continue
         try:
+            if session.bone_settings != bone_settings(canonical, session.input_bone_names):
+                start_live(root, capture_live_input(root), update=False)
+                continue
+            edited = _action_edited(canonical, depsgraph)
+            if edited:
+                session.repair_current_action_keys(canonical, scene.frame_current)
+            changed = session.follow_action(canonical, edited)
+            signature = _live_input_signature(
+                canonical,
+                scene,
+                session.input_bone_names,
+            )
+            if signature == session.input_signature and not changed:
+                continue
             session.evaluate_live(scene, update=False)
         except Exception as error:
             print(f"MMD native live evaluator stopped for {root_name}: {error}")

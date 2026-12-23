@@ -6,14 +6,16 @@ ABI_VERSION = 3
 
 
 class NativeBoneSolver:
-    def __init__(self, pmx_path, vmd_path=None):
-        self.pmx_path = str(Path(pmx_path).resolve())
+    def __init__(self, pmx, vmd_path=None):
+        """pmx: the path of a PMX file, or its contents."""
+        in_memory = isinstance(pmx, bytes)
+        self.pmx_path = "" if in_memory else str(Path(pmx).resolve())
         self.vmd_path = str(Path(vmd_path).resolve()) if vmd_path else ""
         self._dll = self._load_dll()
         self._configure_abi()
         if self._dll.spx_mmd_bone_abi_version() != ABI_VERSION:
             raise RuntimeError("mmd_bone_solver.dll ABI 版本不匹配")
-        self._pmx_bytes = Path(self.pmx_path).read_bytes()
+        self._pmx_bytes = pmx if in_memory else Path(self.pmx_path).read_bytes()
         self._vmd_bytes = Path(self.vmd_path).read_bytes() if self.vmd_path else b""
         self._pmx_buffer = ctypes.create_string_buffer(self._pmx_bytes)
         self._vmd_buffer = (
@@ -232,6 +234,18 @@ class NativeBoneSolver:
         )
         dll.spx_mmd_bone_set_external_rigid_matrices_mmd.restype = ctypes.c_int
         dll.spx_mmd_bone_last_error.restype = ctypes.c_char_p
+
+    def set_motion(self, vmd_path):
+        """Start over with another motion, or none."""
+        self.vmd_path = str(Path(vmd_path).resolve()) if vmd_path else ""
+        self._vmd_bytes = Path(self.vmd_path).read_bytes() if self.vmd_path else b""
+        self._vmd_buffer = (
+            ctypes.create_string_buffer(self._vmd_bytes) if self._vmd_bytes else None
+        )
+        self.reset()
+
+    def duplicate(self):
+        return NativeBoneSolver(self._pmx_bytes, self.vmd_path)
 
     def _error(self):
         raw = self._dll.spx_mmd_bone_last_error()

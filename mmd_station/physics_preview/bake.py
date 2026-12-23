@@ -9,6 +9,7 @@ from bpy.props import EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy.types import Operator
 from mathutils import Euler, Matrix, Quaternion, Vector
 
+from ..mmd_ik_runtime import evaluator as ik_evaluator
 from . import runtime
 from . import cache as physics_cache
 
@@ -739,6 +740,8 @@ class BakeJob:
         self.work_root = self.root
         self.work_armature = self.armature
         self.action_bindings = ()
+        # The IK takeover of the model, carried out on the working copy.
+        self.work_ik = None
         self.session = None
         self.world = None
         self.closed = False
@@ -748,6 +751,7 @@ class BakeJob:
             self.action_bindings = self._build_action_bindings(self.source_action)
             self._prepare()
         except Exception:
+            self._close_work_ik()
             if self.world is not None:
                 self.world.close()
             if self.session is not None:
@@ -762,6 +766,8 @@ class BakeJob:
     def _prepare(self):
         self.work_armature.animation_data_create()
         assign_action(self.work_armature.animation_data, self.source_action)
+        if self.fast_mode:
+            self.work_ik = ik_evaluator.open_copy(self.root, self.work_armature)
         normalize_fast_frame = self.mode == "FAST"
         restore_fast_frame = normalize_fast_frame and self.original_frame != self.simulation_start
         try:
@@ -936,7 +942,16 @@ class BakeJob:
             self.session.offline_frame = frame
 
     def _evaluate_source_action(self, frame):
+        if self.work_ik is not None:
+            self.work_ik.restore_copy(self.work_armature)
         self._evaluate_action_bindings(self.action_bindings, frame)
+        if self.work_ik is not None:
+            self.work_ik.solve_copy(self.work_armature, frame)
+
+    def _close_work_ik(self):
+        if self.work_ik is not None:
+            self.work_ik.solver.close()
+            self.work_ik = None
 
     def restore_display_state(self):
         assign_action(self.armature.animation_data, self.original_action)
@@ -945,9 +960,10 @@ class BakeJob:
             self.context.view_layer.update()
         self.root.matrix_world = self.original_root_matrix
         self.armature.matrix_world = self.original_armature_matrix
+        solved = ik_evaluator.owned_bone_names(self.root)
         for name, matrix_basis in self.original_pose_basis.items():
             pose_bone = self.armature.pose.bones.get(name)
-            if pose_bone is not None:
+            if pose_bone is not None and name not in solved:
                 pose_bone.matrix_basis = matrix_basis
         for name, matrix_world in self.original_rigid_matrices.items():
             obj = bpy.data.objects.get(name)
@@ -1149,6 +1165,7 @@ class BakeJob:
             if self.session is not None:
                 self.session.close(restore=True)
         finally:
+            self._close_work_ik()
             self._remove_working_copy()
             if restore_action and self.armature is not None:
                 self.restore_display_state()

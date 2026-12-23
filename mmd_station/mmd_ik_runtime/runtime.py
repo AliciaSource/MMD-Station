@@ -119,15 +119,6 @@ def runtime_state(root):
     return _load_state(root)
 
 
-def set_action_input(root, enabled=True):
-    state = _load_state(root)
-    if not state:
-        return False
-    state["action_input"] = bool(enabled)
-    _save_state(root, state)
-    return True
-
-
 def canonical_armature(root, state=None):
     state = state or _load_state(root)
     if state:
@@ -191,6 +182,12 @@ def _owned_constraints_are_current(canonical, state, bone_names):
     } and all(constraint.mute for _bone_name, constraint in current)
 
 
+def restore_owned_constraints(canonical, state):
+    """Give the IK constraints of the taken-over bones their own mute state back;
+    set_owned_bones mutes them again."""
+    _restore_constraint_mutes(canonical, state)
+
+
 def set_owned_bones(root, bone_names):
     state = _load_state(root)
     if not state:
@@ -225,7 +222,6 @@ def create_runtime(context, root):
         "canonical_armature": canonical.name,
         "enabled": True,
         "binding_mode": "MEMORY_ONLY",
-        "action_input": False,
         "owned_bones": [],
         "muted_constraints": [],
     }

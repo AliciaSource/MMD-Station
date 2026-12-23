@@ -467,8 +467,14 @@ IK chains in memory.
 4. Click **Disable MMD IK Compatibility** to stop native takeover and restore
    Blender/MMD Tools evaluation.
 
-The runtime does not add export bones or modify the PMX skeleton. If model
-objects change, refresh/re-enable the runtime before evaluating again.
+The takeover follows the action and bone settings Blender has now: edited keys,
+poses made by hand, another action, changed IK limits and IK switches all reach the
+legs. A motion that was not edited is evaluated from its VMD file, as MMD does.
+
+The physics preview and every bake mode use the legs of the takeover.
+
+The runtime does not add export bones or modify the PMX skeleton. After adding or
+removing bones, refresh/re-enable the runtime before evaluating again.
 
 ## 12. Updates and interface language
 

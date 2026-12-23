@@ -1,5 +1,23 @@
 # Development Log
 
+## 2026-12-23 - v1.0.4-dev MMD IK 接管改为以 Blender 的动作和骨骼为准；快速烘焙使用接管后的腿
+
+- 目的：用户问 IK 对齐是否一键可用、与物理是否冲突，检查时发现几处 bug，用户要求全部修好：关闭或刷新接管后动作从模型上丢失；开启当帧姿势不对（真实模型膝盖差 4.5 cm）；在曲线编辑器改过的关键帧、手动摆的骨骼、换掉的动作、改过的 IK 角度限制和 IK 开关都不生效，腿仍按原 VMD 走；快速烘焙和修复物理不认接管，腿用的是 Blender 自带 IK（莱万汀 + 6392 帧动作，脚踝最多差 26 cm）；长动作越往后播放越慢。
+- 关键文件：`mmd_station/mmd_ik_runtime/evaluator.py`、`vmd_motion.py`（新）、`model_definition.py`（新）、`ffi.py`、`runtime.py`、`keying.py`，`mmd_station/physics_preview/bake.py`、`runtime.py`、`cache.py`，`tests/mmd_ik_motion_edit_regression.py`（新），`tests/tools/mmd_fixture.py`。
+- 行为：
+  - 动作：把 IK 相关骨骼的曲线与动作来源的 VMD 逐键比较（数值按 mmd_tools 的换算，含插值和 IK 开关键）。一致就按 VMD 求值，不一致就把 Blender 求值后的姿势交给求解器。改回原样后又会按文件求值。
+  - 骨骼：与源 PMX 的定义一致就用源 PMX，否则把当前骨骼导出到内存再求值；IK 限制、迭代数、付与、固定轴改动后自动重建。
+  - 是否编辑过动作：换帧时 Blender 把所有 Action 都报成已更新，不能用来判断。改为在动作的求值副本上留标记：只有编辑会让 Blender 重新复制，标记随之消失（4.4.3 / 5.2.1 / 5.3.0 均已验证，包括直接改 `co`、`foreach_set`、插入关键帧、静音曲线）。
+  - 烘焙：快速烘焙与修复物理在骨架副本上用独立的求解器实例求 IK；物理缓存的上下文加入接管状态，开关接管后旧缓存不再沿用。
+  - 物理预览停止、重置和烘焙结束时恢复旧姿势，不再写接管的骨骼。以前写回的 IK 结果会被当成手动姿势，与原姿势差约 1e-4，之后整段动作都改走 Blender 姿势。
+  - 打关键帧后把当帧的 IK 结果换回输入姿势时，只改与输入姿势相差超过 1e-5 的键，并保留四元数的正负号。
+- 波及：Root 状态里的 `action_input` 键不再写入，旧文件里的值被忽略。「MMD 原生求值」姿势来源不变，仍直接读源 PMX 与 VMD。没有新的界面文字，删去一条不再使用的报错文案。
+- 验证：
+  - 新增 `mmd_ik_motion_edit_regression`（自己生成带腿 IK 与一条物理链的 PMX/VMD，以另一个独立求解器的结果为准）并入默认矩阵。旧代码上 12 项检查不通过，包括快速烘焙与播放烘焙膝盖差 0.37 BU（另有 5 个场景要读新增的会话字段，在旧代码上跑不完）；现在全部通过。未改动的动作，快速与播放两种烘焙逐位相同；改动过的动作膝盖差 0.0003 BU。
+  - 默认自包含矩阵 4.4.3 / 5.2.1 LTS / 5.3.0 共 114 / 114（38 项 × 3）；達妮婭真实工程用例 18 / 18（5.3.0）。本机 4.5 没有可执行文件，4.5 LTS 未测。
+  - 真实模型：15 个 PMX（276 至 923 根骨）导入后都判定为与源定义一致。莱万汀 + 6392 帧动作：快速烘焙 16 帧的膝盖、脚踝与时间轴逐位相同；换帧耗时在第 100 / 2000 / 4000 帧为 24 / 22 / 23 ms（旧代码 58 / 578 / 1084 ms，不接管时约 2 ms）；开启接管 3.5 s，与旧代码相同。
+- 版本：v1.0.4-dev，源码 Junction 直接生效，不打包 ZIP、不 push。
+
 ## 2026-12-10 - v1.0.4-dev Shadow 快速导出：改了 IK 约束后回退为完整导出
 
 - 目的：上一条的回归测试发现，同一会话里第一次完整导出之后，再改 IK 约束的迭代数或旋转限制约束的角度，下一次导出仍写旧的循环次数与角度限制。用户要求顺手修掉。原因：Runtime PMX Shadow（`mmd_shadow.py`）沿用第一次完整导出的骨骼数据；模型一有改动，就用内容指纹判断能否继续走快速路径。指纹包含骨骼属性和 `mmd_bone`，却不含约束，而 mmd_tools 导出 IK 时读的正是约束：`IK` 约束的迭代数、链长、目标，`mmd_ik_limit_override` 等旋转限制约束的角度，`mmd_ik_target_override` / `mmd_ik_target_custom` 的目标。
@@ -858,9 +876,3 @@
 
 - 调整 Morph 编辑器材质详情中的“预设：隐藏 / 预设：显示”：当前 Material Morph 只有一个目标时，即使详情行未勾选也会直接对唯一目标应用预设；有两个或以上目标时仍必须至少勾选一行，未勾选会保持原警告并取消操作。按钮悬停说明同步明确单目标与多目标边界。
 - `tests/mmd_morph_editor_regression.py` 新增单目标未勾选时隐藏、显示两个预设均成功，以及双目标全部未勾选时仍拒绝执行的回归覆盖；Blender 4.4.3 focused regression 输出 `MMD_MORPH_EDITOR_REGRESSION_OK`，`py_compile` 与 `git diff --check` 通过。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
-
-## 2026-08-28 - V0.1.8 ??? MMD ?????????
-
-- ???? Tab ? MMD ????????????????????? `_create_proxy_mesh()`????? Mesh ??????????? `MMD Station Proxies` Collection???????????? Armature ?????? Armature ????? Collection??? MMD Armature ????
-- ????????????????????????? Joint????????? Joint???????? MMD Root ?? Collection?`rigidbodies` / `joints` ?? Empty ??????? `collection_organization.py` ???? Collection ????? `mmd_tools` ?????? Collection ??????????? MMD Root ??
-- ?? `tests/collection_organization_regression.py`?? MMD Root Collection ????? Collection ?????????????????????????????????? `COLLECTION_ORGANIZATION_REGRESSION_OK`?`tests/proxy_creation_no_overwrite_smoke.py` ????????? Collection ????? `PROXY_CREATION_NO_OVERWRITE_OK`?`py_compile` ? `git diff --check` ??????? `headless_smoke.py` ???????????????????????????? `KeyError`?`bone_physics_creator_smoke.py` ????????????????????????? V0.1.8??? Junction ???????? ZIP?? push?

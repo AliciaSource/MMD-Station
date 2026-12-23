@@ -25,8 +25,18 @@ def write_chain_pmx(path, bones, rigids=(), joints=()):
     data += struct.pack("<i", len(bones))
     for bone in bones:
         data += _text(bone["name"]) + _text(bone["name"])
-        data += struct.pack("<3fb i H", *bone["position"], bone.get("parent", -1), bone.get("level", 0), bone.get("flags", 0x001E))
+        data += struct.pack("<3fb i H", *bone["position"], bone.get("parent", -1), bone.get("level", 0),
+                            bone.get("flags", 0x001E) | (0x0020 if "ik" in bone else 0))
         data += struct.pack("<3f", 0.0, 1.0, 0.0)
+        ik = bone.get("ik")
+        if ik is not None:
+            links = ik["links"]
+            data += struct.pack("<bifi", ik["target"], ik.get("loops", 40), ik.get("limit", 2.0), len(links))
+            for link in links:
+                limits = link.get("limits")
+                data += struct.pack("<bB", link["bone"], limits is not None)
+                if limits is not None:
+                    data += struct.pack("<3f3f", *limits[0], *limits[1])
     data += struct.pack("<ii", 0, 0)  # morphs, display frames
     data += struct.pack("<i", len(rigids))
     for rigid in rigids:
@@ -76,7 +86,8 @@ def _linear_interpolation():
     return block * 4
 
 
-def write_vmd(path, bone_keys, morph_keys=()):
+def write_vmd(path, bone_keys, morph_keys=(), ik_keys=()):
+    """ik_keys: (frame, {IK bone name: on or off})."""
     signature = b"Vocaloid Motion Data 0002".ljust(30, b"\0")
     data = bytearray(signature + _vmd_name("SPX fixture", 20) + struct.pack("<I", len(bone_keys)))
     for key in bone_keys:
@@ -87,5 +98,10 @@ def write_vmd(path, bone_keys, morph_keys=()):
     for key in morph_keys:
         data += _vmd_name(key["name"], 15)
         data += struct.pack("<If", key["frame"], key["weight"])
-    data += struct.pack("<IIIII", 0, 0, 0, 0, 0)
+    data += struct.pack("<III", 0, 0, 0)  # cameras, lights, self shadows
+    data += struct.pack("<I", len(ik_keys))
+    for frame, states in ik_keys:
+        data += struct.pack("<IBI", frame, 1, len(states))
+        for name, enabled in states.items():
+            data += _vmd_name(name, 20) + struct.pack("<B", enabled)
     Path(path).write_bytes(data)

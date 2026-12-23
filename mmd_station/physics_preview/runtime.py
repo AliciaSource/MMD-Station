@@ -16,6 +16,7 @@ import numpy as np
 from bpy.app.handlers import persistent
 from mathutils import Matrix, Quaternion, Vector
 
+from ..mmd_ik_runtime import evaluator as ik_evaluator
 from ..mmd_rigid_scale import uniform_rigid_world_scale
 from .ffi import (
     BodyDesc,
@@ -574,7 +575,8 @@ def _mmd_physics_name(obj, attribute):
     return value.name_j or value.name_e or obj.name
 
 
-def _read_pmx_physics(path):
+def _read_pmx_physics(path, bones=None):
+    """Name, rigid bodies and joints of a PMX. The bones are appended to a given list."""
     data = memoryview(Path(path).read_bytes())
     offset = 0
 
@@ -644,26 +646,35 @@ def _read_pmx_physics(path):
         skip(1 if shared_toon else texture_index_size)
         text()
         skip(4)
+    bone_index = {1: "b", 2: "h", 4: "i"}[bone_index_size]
     for _index in range(read("i")):
+        name = text()
         text()
-        text()
-        skip(12 + bone_index_size + 4)
+        bone = {
+            "name": name,
+            "position": read("3f"),
+            "parent": read(bone_index),
+            "level": read("i"),
+        }
         flags = read("H")
         skip(bone_index_size if flags & 0x0001 else 12)
         if flags & (0x0100 | 0x0200):
-            skip(bone_index_size + 4)
+            bone["append"] = (read(bone_index), read("f"), flags & 0x0100, flags & 0x0200)
         if flags & 0x0400:
-            skip(12)
+            bone["axis"] = read("3f")
         if flags & 0x0800:
             skip(24)
         if flags & 0x2000:
             skip(4)
         if flags & 0x0020:
-            skip(bone_index_size + 8)
+            target, loops, limit = read(bone_index), read("i"), read("f")
+            links = []
             for _link in range(read("i")):
-                skip(bone_index_size)
-                if read("B"):
-                    skip(24)
+                link = read(bone_index)
+                links.append((link, read("6f") if read("B") else None))
+            bone["ik"] = {"target": target, "loops": loops, "limit": limit, "links": links}
+        if bones is not None:
+            bones.append(bone)
     for _index in range(read("i")):
         text()
         text()
@@ -1166,10 +1177,7 @@ class PreviewSession:
                 )
                 _apply_source_joint_values(self.joint_descs, source_joint_items)
         except Exception:
-            for name, matrix_basis in self.saved_pose_basis.items():
-                pose_bone = self.armature.pose.bones.get(name)
-                if pose_bone is not None:
-                    pose_bone.matrix_basis = matrix_basis
+            self._restore_saved_pose()
             _set_bone_connections(self.armature, self.saved_bone_connections)
             _update_view_layer()
             raise
@@ -1814,15 +1822,19 @@ class PreviewSession:
             required = 1
         return changed >= required
 
+    def _restore_saved_pose(self):
+        solved = ik_evaluator.owned_bone_names(self.root)
+        for name, matrix_basis in self.saved_pose_basis.items():
+            pose_bone = self.armature.pose.bones.get(name)
+            if pose_bone is not None and name not in solved:
+                pose_bone.matrix_basis = matrix_basis
+
     def _restore_start_snapshot(self, preserve_pose=False):
         self._rebind_blender_data(force=True)
         self.pose_input.invalidate()
         root_delta = self.root.matrix_world @ self.saved_root_matrix.inverted_safe()
         if not preserve_pose:
-            for name, matrix_basis in self.saved_pose_basis.items():
-                pose_bone = self.armature.pose.bones.get(name)
-                if pose_bone is not None:
-                    pose_bone.matrix_basis = matrix_basis
+            self._restore_saved_pose()
         # A world matrix written back comes out of Blender a rounding away from what
         # was written. While the model has not been moved, the objects get their own
         # values back instead, so that running a preview leaves them, and a PMX

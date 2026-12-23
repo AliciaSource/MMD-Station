@@ -5,8 +5,8 @@ from bpy.props import EnumProperty
 from bpy.types import Operator
 
 from .evaluator import (
-    enable_action_input,
     is_active,
+    refresh_action,
     resume_live,
     suspend_live,
 )
@@ -39,7 +39,7 @@ def _run_with_input_pose(context, callback):
     try:
         result = callback()
         if result == {"FINISHED"}:
-            enable_action_input(root)
+            refresh_action(root)
         return result
     finally:
         resume_live(root)

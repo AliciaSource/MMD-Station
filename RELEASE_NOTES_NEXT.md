@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- MMD IK compatibility now follows what you do in Blender. Keys edited in the graph editor (also on other frames), bones posed by hand without keys, another motion, changed IK limits and IK switches all reach the legs; before, the legs kept following the VMD file. Motions you have not edited are still evaluated from the VMD file.
+
+- Fix the fast physics bake and the physics repair bake ignoring MMD IK compatibility: they baked the physics on the legs of Blender's own IK, up to 26 cm away from what the timeline showed on a tested motion. All bake modes now use the same legs.
+
+- Fix the motion disappearing from the model after turning MMD IK compatibility off or refreshing it, a wrong pose on the frame it was turned on, and an unkeyed pose or the solved legs being taken for a pose made by hand after a physics preview or bake.
+
+- MMD IK compatibility no longer gets slower the further a long motion plays. On a 6392-frame test motion a frame near 4000 took 1.08 s; it now takes 0.023 s, the same as at the start.
+
 - PMX export keeps Bone Morph and IK edits made in Blender. Models that remember their source PMX used to get every Bone Morph and the IK settings back from that file on export, so changed values were lost; now a value is taken from the source file only where it is unchanged apart from rounding, which keeps untouched data bit for bit identical to the source. A repeat export in the same session after a change to an IK constraint (iterations, angle limits, targets) is now a full export instead of reusing the bones of the previous one.
 
 - Morphs now bind a model only when a morph is changed. Opening the Morph editor or a file no longer puts output bridges onto the whole model at the next frame change; models whose morphs carry animation still follow frame changes. A new Unbind button next to the refresh button takes off everything binding put onto the model: the output bridges (each material's own nodes and alpha come back), the Bone/UV runtime, bone scale constraints and Vertex Morph values. Morph values and animation are kept, and changing a morph binds the model again. A part whose materials draw blended without transparency overlap now leaves the camera's view while its morphs fade it out completely, so in EEVEE it no longer hides what lies behind it.

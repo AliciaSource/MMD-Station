@@ -30,7 +30,7 @@ from mmd_station.mmd_ik_runtime.runtime import runtime_state
 _rebuild_timer()
 root = next(obj for obj in bpy.data.objects if getattr(obj, "mmd_type", "") == "ROOT")
 state = runtime_state(root)
-assert state["schema"] == 2 and state["enabled"] and state["action_input"]
+assert state["schema"] == 2 and state["enabled"]
 assert is_active(root)
 session = _SESSIONS[root.name]
 assert session.live and session.action_input

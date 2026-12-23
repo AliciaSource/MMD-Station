@@ -1,5 +1,6 @@
 from ..blender_compat import action_fcurves
 from ..execution_guard import scene_access_allowed
+from ..mmd_ik_runtime import evaluator as ik_evaluator
 import hashlib
 import json
 import pathlib
@@ -72,6 +73,9 @@ def context_hash(root, source_action, session, settings):
         # Checkpoints written before the PMX Editor DLL was driven the editor's way
         # belong to another world and another sequence.
         _hash_value(digest, "pmx-editor-drive")
+    if ik_evaluator.is_live(root):
+        # The legs stand elsewhere, and with them the bodies that follow them.
+        _hash_value(digest, "mmd-ik")
     _hash_value(digest, session.import_scale)
     _hash_value(digest, tuple(float(value) for value in settings.preview_gravity))
     _hash_value(digest, int(settings.preview_substeps))

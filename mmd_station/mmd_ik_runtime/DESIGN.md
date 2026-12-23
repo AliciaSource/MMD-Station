@@ -22,10 +22,33 @@ IK enable tracks, CCD IK, fixed axes, IK link limits, and after-physics feedback
 MMD is used only by development tests as an external oracle; it is never part
 of the installed runtime path.
 
-An Action imported by `mmd_tools` is used only to recover the original VMD path,
-start frame, and SHA-256. Exact evaluation never consumes Blender-converted
-quaternion curves. A changed source file is rejected until the VMD is imported
-again or a different raw VMD is explicitly selected.
+## What the takeover evaluates
+
+Blender's bones and action are what counts; the source files are read where they
+still say the same, because they are exact and Blender's copies are rounded.
+
+- **Bones.** `model_definition.py` compares the bones the taken-over IK depends on
+  with the source PMX. Unchanged ones are evaluated from the source PMX, otherwise
+  from a PMX of the current bones exported to memory. `Session.bone_settings` holds
+  the settings that can change without a new model (IK limits, iterations, append,
+  fixed axis); the depsgraph handler rebuilds the session when they do.
+- **Motion.** `mmd_tools` leaves the VMD path and start frame on the action.
+  `vmd_motion.py` compares the curves of the bones the IK depends on with that file,
+  converted the way `mmd_tools` converts them. While they agree, a frame is evaluated
+  from the VMD, frame by frame from the last one, which also gives IK its history.
+  Otherwise, and for poses made by hand, for bones nothing animates that stand
+  somewhere, before the start frame, and where an IK switch (`mmd_ik_toggle`) differs
+  from the file, the solver is given the pose Blender evaluated.
+- **Edits.** Every frame change reports all actions as updated, edited or not. An edit
+  makes Blender copy the action for evaluation again; `_action_edited` leaves a mark on
+  that copy and compares the motion again only when the mark is gone.
+- **Offline.** The fast bake poses a copy of the armature without the scene.
+  `open_copy` gives it its own solver instance; `solve_copy` puts the IK result on the
+  copy, `restore_copy` takes it off before the next frame.
+
+Whoever writes a remembered pose back onto the armature leaves out
+`owned_bone_names(root)`. Those bones show a result; written back, it would count as
+posed by hand.
 
 ## Physics order
 

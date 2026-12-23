@@ -926,7 +926,6 @@ ENGLISH = {
     '无法安全自动修复“': 'Unable to safely auto-repair"',
     '无法安全自动修复：': 'Unable to safely auto-repair:',
     '无法提交第 ': 'Unable to submit the ',
-    '无法自动生成 native 求值所需的 PMX 定义': 'Unable to automatically generate PMX definitions required for native evaluation',
     '无法自动识别；请选择 0.08 或 0.1': 'Not automatically recognized; please select 0.08 or 0.1',
     '无法解析勾选骨链层级：': 'Unable to parse the selected bone chain level:',
     '无法识别镜像骨骼：': 'Unable to recognize mirrored bones:',

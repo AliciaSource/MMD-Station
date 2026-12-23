@@ -73,7 +73,7 @@ edited_input = session.input_basis[pose_bone.name].copy()
 assert abs(edited_input.translation.x - original_input.translation.x) > 0.1
 
 assert bpy.ops.surface_proxy.mmd_ik_insert_keyframe(keying_set="LocRotScale") == {"FINISHED"}
-assert session.action_input and runtime_state(root)["action_input"]
+assert session.action_input
 action = armature.animation_data.action
 data_path = f'pose.bones["{pose_bone.name}"].location'
 location_curves = [curve for curve in action_fcurves(action) if curve.data_path == data_path]
