@@ -1,5 +1,6 @@
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import hashlib
+import json
 
 import bpy
 
@@ -8,6 +9,8 @@ from ..blender_compat import import_optional_module
 
 _COLLECTION_PREFIX = "_MMD_STATION_PHYSICS_VIEW_"
 _EDGE_PREVIEW_NAME = "mmd_edge_preview"
+# On every source of a merged view: the view, and what the source was like before it.
+SOURCE_KEY = "mmd_station_view_source"
 
 
 @dataclass
@@ -122,6 +125,70 @@ def _rebuild_mmd_edge_preview(obj, settings):
         modifier.show_render = show_render
 
 
+def _end_view(collection_name, storage_name, source_states):
+    """Remove a merged view and give the scene its sources back."""
+    collection = bpy.data.collections.get(collection_name)
+    if collection is not None:
+        for obj in tuple(collection.objects):
+            data = getattr(obj, "data", None)
+            bpy.data.objects.remove(obj, do_unlink=True)
+            if data is not None and data.users == 0:
+                bpy.data.meshes.remove(data)
+        bpy.data.collections.remove(collection)
+
+    view_layer = bpy.context.view_layer
+    storage_collection = bpy.data.collections.get(storage_name)
+    restored = []
+    for state in source_states:
+        source = bpy.data.objects.get(state.name)
+        if source is None:
+            continue
+        for ref in state.collections:
+            collection = _resolve_collection(ref)
+            if collection is not None and source.name not in collection.objects:
+                collection.objects.link(source)
+        if (
+            storage_collection is not None
+            and source.name in storage_collection.objects
+        ):
+            storage_collection.objects.unlink(source)
+        restored.append((state, source))
+    if storage_collection is not None:
+        bpy.data.collections.remove(storage_collection)
+    # Relinked objects enter view_layer.objects only once the view layer
+    # syncs; hide_set needs their new bases.
+    view_layer.update()
+    for state, source in restored:
+        source.pop(SOURCE_KEY, None)
+        source.hide_viewport = state.hide_viewport
+        if source.name in view_layer.objects:
+            source.hide_set(state.hidden)
+        source.hide_render = state.hide_render
+        visibility = {
+            name: (show_viewport, show_render)
+            for name, show_viewport, show_render in state.modifier_visibility
+        }
+        for modifier in source.modifiers:
+            if modifier.name in visibility:
+                modifier.show_viewport, modifier.show_render = visibility[
+                    modifier.name
+                ]
+
+
+def put_back_sources(running):
+    """After undo or loading a file: end the merged views that no running preview has
+    any more. ``running`` holds the collection names of those that one has."""
+    views = {}
+    for obj in bpy.data.objects:
+        if SOURCE_KEY in obj:
+            mark = json.loads(obj[SOURCE_KEY])
+            if mark["view"] not in running:
+                state = SourceMeshState(**{**mark["state"], "name": obj.name})
+                views.setdefault(mark["view"], []).append(state)
+    for name, states in views.items():
+        _end_view(name, f"{name}_Sources", states)
+
+
 class PhysicsPresentationProxy:
     def __init__(self, scene, root, armature, meshes, _driver_names):
         self.scene = scene
@@ -233,6 +300,9 @@ class PhysicsPresentationProxy:
             source = bpy.data.objects.get(state.name)
             if source is None:
                 continue
+            source[SOURCE_KEY] = json.dumps(
+                {"view": self.collection_name, "state": asdict(state)}
+            )
             source.hide_set(True)
             source.hide_viewport = True
             source.hide_render = True
@@ -313,48 +383,4 @@ class PhysicsPresentationProxy:
         return changed
 
     def close(self):
-        collection = bpy.data.collections.get(self.collection_name)
-        if collection is not None:
-            for obj in tuple(collection.objects):
-                data = getattr(obj, "data", None)
-                bpy.data.objects.remove(obj, do_unlink=True)
-                if data is not None and data.users == 0:
-                    bpy.data.meshes.remove(data)
-            bpy.data.collections.remove(collection)
-
-        view_layer = bpy.context.view_layer
-        storage_collection = bpy.data.collections.get(self.storage_collection_name)
-        restored = []
-        for state in self.source_states:
-            source = bpy.data.objects.get(state.name)
-            if source is None:
-                continue
-            for ref in state.collections:
-                collection = _resolve_collection(ref)
-                if collection is not None and source.name not in collection.objects:
-                    collection.objects.link(source)
-            if (
-                storage_collection is not None
-                and source.name in storage_collection.objects
-            ):
-                storage_collection.objects.unlink(source)
-            restored.append((state, source))
-        if storage_collection is not None:
-            bpy.data.collections.remove(storage_collection)
-        # Relinked objects enter view_layer.objects only once the view layer
-        # syncs; hide_set needs their new bases.
-        view_layer.update()
-        for state, source in restored:
-            source.hide_viewport = state.hide_viewport
-            if source.name in view_layer.objects:
-                source.hide_set(state.hidden)
-            source.hide_render = state.hide_render
-            visibility = {
-                name: (show_viewport, show_render)
-                for name, show_viewport, show_render in state.modifier_visibility
-            }
-            for modifier in source.modifiers:
-                if modifier.name in visibility:
-                    modifier.show_viewport, modifier.show_render = visibility[
-                        modifier.name
-                    ]
+        _end_view(self.collection_name, self.storage_collection_name, self.source_states)

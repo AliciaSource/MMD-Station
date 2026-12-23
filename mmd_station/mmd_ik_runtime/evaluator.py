@@ -286,7 +286,8 @@ def _mute_all_constraints(armature):
     return muted
 
 
-def _raw_pose_matrices(armature, bases=None):
+def _raw_pose_matrices(armature, bases, names):
+    """Armature-space matrices of the named bones posed by these bases alone."""
     matrices = {}
 
     def resolve(pose_bone):
@@ -294,7 +295,7 @@ def _raw_pose_matrices(armature, bases=None):
         if cached is not None:
             return cached
         rest = pose_bone.bone.matrix_local
-        basis = bases.get(pose_bone.name, pose_bone.matrix_basis).copy() if bases else pose_bone.matrix_basis.copy()
+        basis = bases.get(pose_bone.name, pose_bone.matrix_basis)
         if pose_bone.parent is None:
             matrix = rest @ basis
         else:
@@ -308,20 +309,20 @@ def _raw_pose_matrices(armature, bases=None):
         matrices[pose_bone.name] = matrix
         return matrix
 
-    for pose_bone in armature.pose.bones:
-        resolve(pose_bone)
+    for name in names:
+        resolve(armature.pose.bones[name])
     return matrices
 
 
 def _submit_live_pose(session, canonical):
-    matrices = _raw_pose_matrices(canonical, session.input_basis)
+    """Give the solver the pose of the bones the IK depends on; its result is read for
+    no others."""
+    matrices = _raw_pose_matrices(canonical, session.input_basis, session.input_bone_names)
     session.solver.begin_live_input()
     for index, runtime_bone in enumerate(session.mapping):
-        if runtime_bone is None:
+        if runtime_bone is None or runtime_bone.name not in session.input_bone_names:
             continue
-        source_bone = canonical.pose.bones.get(runtime_bone.name)
-        if source_bone is None:
-            continue
+        source_bone = canonical.pose.bones[runtime_bone.name]
         pose_matrix = matrices[source_bone.name]
         rest_orientation = source_bone.bone.matrix_local.to_3x3().to_4x4()
         head_transform = pose_matrix @ rest_orientation.inverted_safe()
@@ -461,9 +462,10 @@ def _basis_channel_values(pose_bone, basis, channel):
     return None
 
 
-def _build_solver(root, canonical, state, names, vmd_path):
+def _build_solver(root, canonical, state, names, motion_key, motion):
     """The solver and where its bones are from: the source PMX, or the current model
     when there is none or its bones and IK settings were changed in Blender."""
+    vmd_path, blender_start = motion_key
     source_path = _resolve_live_source_path(root)
     solver = None
     scale = 0.08
@@ -481,6 +483,14 @@ def _build_solver(root, canonical, state, names, vmd_path):
         if is_source_definition(source_bones(source_path), bones, mmd_names):
             return solver, str(source_path)
         solver.close()
+    if motion is not None:
+        # The current bones can be written in any unit. In that of the motion its file
+        # applies to them; a source PMX of another shape says little about it.
+        scale = motion.import_scale(
+            _pose_curves(canonical),
+            [(canonical.pose.bones[name], _mmd_name(canonical.pose.bones[name])) for name in names],
+            blender_start,
+        ) or scale
     data, _bones = export_bones(root, canonical, 1.0 / scale)
     return NativeBoneSolver(data, vmd_path), CURRENT_MODEL
 
@@ -520,6 +530,11 @@ class Session:
     ik_switches: tuple = ()
     # Bones the IK depends on that nothing animates: they stay where they are posed.
     unkeyed_bones: tuple = ()
+    # IK bones that no evaluation puts back on the motion as a whole.
+    partly_animated: tuple = ()
+    # IK bones that nothing animates, and those whose scale alone nothing does.
+    posed_bones: frozenset = frozenset()
+    unscaled_bones: frozenset = frozenset()
     edited_bone: str = ""
     # The last evaluation took the pose from Blender, not from the VMD.
     from_blender: bool = False
@@ -618,6 +633,7 @@ class Session:
             name for name in names
             if name not in shared and pose_bones[name].path_from_id() not in keyed
         )
+        self._sort_output_bones(canonical, curves)
         # The bone found edited last time comes first: it mostly still is.
         names.sort(key=lambda name: name != self.edited_bone)
         self.edited_bone = next(
@@ -631,6 +647,53 @@ class Session:
             "",
         )
         self.action_input = bool(self.edited_bone)
+
+    def _sort_output_bones(self, canonical, curves):
+        """What has to be done about each IK bone, which holds the IK result, before
+        the next frame's motion is read from it. Nothing for one whose location and
+        rotation are both keyed; the pose one without any animation has is known."""
+        animation = canonical.animation_data
+        layered = animation is not None and len(animation.nla_tracks) > 0
+        driven = {
+            curve.data_path.rpartition(".")[0]
+            for curve in (animation.drivers if animation is not None else ())
+        }
+        partly = []
+        posed = []
+        unscaled = []
+        for name in self.output_bone_names():
+            pose_bone = canonical.pose.bones[name]
+            path = pose_bone.path_from_id()
+            channels = [
+                (f"{path}.{channel}", index)
+                for channel in ("location", rotation_channel(pose_bone), "scale")
+                for index in range(len(getattr(pose_bone, channel)))
+            ]
+            keyed = [channel in curves for channel in channels]
+            if layered or path in driven:
+                partly.append(name)
+            elif not any(keyed):
+                posed.append(name)
+            elif not all(keyed[:-3]) or any(keyed[-3:]) and not all(keyed[-3:]):
+                partly.append(name)
+            elif not any(keyed[-3:]):
+                unscaled.append(name)
+        self.partly_animated = tuple(partly)
+        self.posed_bones = frozenset(posed)
+        self.unscaled_bones = frozenset(unscaled)
+
+    def make_way_for_motion(self):
+        """Before Blender evaluates the next frame over the IK result: take it off the
+        bones that would keep a part of it. Writing any bone makes Blender copy the
+        whole armature for the evaluation, so nothing is written without need."""
+        scaled = [
+            name for name in self.unscaled_bones
+            if name in self.input_basis
+            and max(abs(value - 1.0) for value in self.input_basis[name].to_scale()) > 1.0e-5
+        ]
+        names = (*self.partly_animated, *scaled)
+        if names:
+            self.restore_input(update=False, names=names)
 
     def load_motion(self, canonical):
         """Give the solver the motion the armature has now."""
@@ -782,6 +845,9 @@ class Session:
                 )
             if pose_bone.matrix_basis != basis:
                 pose_bone.matrix_basis = basis
+                if max(abs(value - 1.0) for value in pose_bone.scale) < 1.0e-5:
+                    # The next frame's motion is read with the scale that stands here.
+                    pose_bone.scale = (1.0, 1.0, 1.0)
                 changed.add(pose_bone.name)
         return mapped
 
@@ -878,11 +944,12 @@ class Session:
             _current_action(canonical).update_tag()
         return changed
 
-    def restore_input(self, update=True):
+    def restore_input(self, update=True, names=None):
+        """Put the pose the IK started from back on the IK bones, or the named ones."""
         canonical = bpy.data.objects.get(self.canonical_name or self.runtime_name)
         if canonical is None:
             return
-        output_names = self.output_bone_names()
+        output_names = self.output_bone_names() if names is None else names
         was_updating = self.updating
         self.updating = True
         try:
@@ -935,11 +1002,13 @@ class Session:
         self.last_vmd_frame = target
         self._apply_output(runtime)
 
-    def evaluate_live(self, scene, update=True, fresh=False):
+    def evaluate_live(self, scene, update=True, fresh=False, replaced=False):
         """Put the IK result of the scene's frame on the armature.
 
         fresh: Blender just evaluated the action on the pose the IK started from, so
         what stands there is the motion even if the frame is the same as before.
+        replaced: it did so over the last IK result, which the bones without any
+        animation still have.
         """
         if self.updating or self.suspended:
             return float(scene.frame_current)
@@ -958,8 +1027,13 @@ class Session:
             previous_frame = self.input_signature[:2] if self.input_signature else None
             fresh = fresh or previous_frame != current_frame
             if not self.input_basis or fresh:
+                known = {
+                    name: self.input_basis[name]
+                    for name in (self.posed_bones if replaced else ())
+                    if name in self.input_basis
+                }
                 self.input_basis = {
-                    pose_bone.name: pose_bone.matrix_basis.copy()
+                    pose_bone.name: known.get(pose_bone.name) or pose_bone.matrix_basis.copy()
                     for pose_bone in canonical.pose.bones
                 }
             if self.source_vmd and fresh:
@@ -1084,7 +1158,10 @@ def start_live(root, input_basis=None, update=True):
     owned_bones = _ik_output_bone_names(canonical)
     input_bones = _ik_input_bone_names(canonical, owned_bones)
     vmd_path, blender_start = motion_key = _motion_key(canonical)
-    solver, pmx_path = _build_solver(root, canonical, state, input_bones, vmd_path)
+    motion = VmdMotion(vmd_path) if vmd_path else None
+    solver, pmx_path = _build_solver(
+        root, canonical, state, input_bones, motion_key, motion
+    )
     muted = set_owned_bones(root, owned_bones)
     session = _live_session(
         root,
@@ -1096,7 +1173,7 @@ def start_live(root, input_basis=None, update=True):
         vmd_path=vmd_path,
         blender_start=blender_start,
         source_vmd=bool(vmd_path),
-        motion=VmdMotion(vmd_path) if vmd_path else None,
+        motion=motion,
         motion_key=motion_key,
         muted_constraints=muted,
         bone_settings=bone_settings(canonical, input_bones),
@@ -1462,7 +1539,7 @@ def _frame_change_pre(scene, _depsgraph=None):
             stale.append(root_name)
             continue
         if session.live:
-            session.restore_input(update=False)
+            session.make_way_for_motion()
             continue
         try:
             session.evaluate_to(scene)
@@ -1503,7 +1580,7 @@ def _frame_change_post(scene, depsgraph=None):
             canonical = bpy.data.objects.get(session.canonical_name)
             if canonical is not None:
                 session.follow_action(canonical, _action_edited(canonical, depsgraph))
-            session.evaluate_live(scene, fresh=True)
+            session.evaluate_live(scene, fresh=True, replaced=True)
         except Exception as error:
             print(f"MMD native live evaluator stopped for {root_name}: {error}")
             _SESSIONS.pop(root_name, None)

@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib
 
 import bpy
+import numpy as np
 
 
 IS_BLENDER_50_UP = bpy.app.version >= (5, 0)
@@ -409,6 +410,17 @@ def bone_selected(pose_bone):
 def selected_bone_names(armature):
     """Names of the bones currently selected on ``armature``."""
     return {bone.name for bone in _selectable_bones(armature) if bone.select}
+
+
+def bone_flags(armature):
+    """The ``select`` and ``hide`` flags of all bones, as two arrays."""
+    # Blender 5 moved both from the bones to the pose.
+    bones = _selectable_bones(armature)
+    selected = np.empty(len(bones), dtype=bool)
+    hidden = np.empty(len(bones), dtype=bool)
+    bones.foreach_get("select", selected)
+    bones.foreach_get("hide", hidden)
+    return selected, hidden
 
 
 def bone_hidden(armature, bone):

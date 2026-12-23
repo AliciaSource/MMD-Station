@@ -16,7 +16,11 @@ sys.path.insert(0, str(PROJECT_ROOT))
 bpy.ops.preferences.addon_enable(module="bl_ext.blender_org.mmd_tools")
 
 from bl_ext.blender_org.mmd_tools.core.model import FnModel, Model
-from mmd_station.physics_preview.presentation_proxy import PhysicsPresentationProxy
+from mmd_station.physics_preview.presentation_proxy import (
+    SOURCE_KEY,
+    PhysicsPresentationProxy,
+    put_back_sources,
+)
 
 
 scene = bpy.context.scene
@@ -119,4 +123,14 @@ def assert_restored(stage):
 assert_restored("after close")
 view_layer.update()
 assert_restored("after view layer update")
+
+# A step of undo or an autosave made while the view was there: nothing knows it but the
+# marks on its sources.
+proxy = PhysicsPresentationProxy(scene, root, armature, parts, ())
+proxy_names = {obj.name for obj in proxy.meshes}
+put_back_sources({proxy.collection_name})
+assert all(obj.name not in view_layer.objects for obj in parts), "still in use"
+put_back_sources(set())
+assert_restored("left behind")
+assert not any(SOURCE_KEY in obj for obj in bpy.data.objects)
 print("PRESENTATION_PROXY_COLLECTION_RESTORE_OK", len(parts))

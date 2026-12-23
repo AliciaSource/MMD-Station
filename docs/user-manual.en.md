@@ -405,11 +405,38 @@ world. Use that only when models must collide with each other.
 - **Update Rigid Bodies / Joints to Current Pose** transforms physics from Rest
   Pose to the current Action pose while preserving authored offsets.
 
-### 9.3 Start, reset, and stop
+### 9.3 Display
+
+Choose it above the start button; it cannot be changed while a preview runs:
+
+- **Blender Display** (default): results are written back to the armature and
+  shown with Blender materials, next to other physics such as cloth. The frame
+  rate depends on how much of the model Blender has to evaluate.
+- **Fast Mode**: the add-on draws the model on the GPU as plain clay, without
+  textures or materials, for checking the physics. Play with the space bar or
+  the timeline and pose as usual. During playback the picture moves smoothly
+  from frame to frame, at most one frame behind the timeline. When playback
+  loops to the start, or the timeline is scrubbed, physics starts again from
+  the pose of that frame.
+
+The options of Fast Mode can be changed while it runs:
+
+- **Show**: the mesh, the mesh with the rigid bodies as wires over it, or only
+  the rigid bodies. Green wires follow a bone, red ones are moved by physics,
+  yellow ones by physics at the position of their bone.
+- **Tint Physics Parts** colors what the physics bones move light blue.
+
+Materials that are nearly transparent at the moment are not drawn, for example
+alternative parts hidden by default; they appear once a Morph shows them.
+
+### 9.4 Start, reset, and stop
 
 - Start the current proxy or all checked models.
 - **Reset** restores the startup snapshot while keeping the preview running.
 - **Stop** restores the original pose and ends the corresponding session.
+
+The project can be saved while a preview runs; the file holds none of the
+preview's temporary changes. Opening another file stops the preview first.
 
 If a model is moved, its Action changes, or the physics structure is edited,
 reset or restart the preview so the solver receives a clean snapshot.

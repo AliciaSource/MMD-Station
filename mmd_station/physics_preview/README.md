@@ -6,6 +6,9 @@
 - `runtime.py`：从 Blender 当前 MMD 模型提取刚体/Joint，按 MMD 时间语义驱动固定子步求解并非破坏性地回写 Pose Bone；
 - `pose_pipeline.py`：隔离 authored Pose 输入、physics output、dirty state 与 Blender depsgraph 投影；
 - `presentation_proxy.py`：把可证明兼容的拆分 Mesh 临时合并为绑定原生 Armature 的显示代理；
+- `fast_presenter.py`：极速模式的绘制。GPU 蒙皮的素模、刚体线框、姿态模式下的骨骼线；网格的形态键由它自己求值（Blender 不对隐藏网格的形态键求值）；
+- `fast_scene.py`：极速模式运行时对场景的临时改动（隐藏网格、刚体、Joint，静音骨骼 Morph 的绑定驱动）及其还原；
+- `fast_playback.py`：极速模式下，Blender 播放时两帧之间的走位；
 - `time_driver.py`：把 Blender timeline 或暂停交互的单调时钟转换为 Bullet `frameSeconds`，并以 cooperative deadline 调度 GUI timer；
 - `ui.py`：启动、停止、重置和少量运行参数；
 - `bin/win_amd64/mmd_physics_solver_abi6.dll` 与 `mmd_physics_solver_mmd_abi6.dll`：Rust `cdylib`，内部静态链接 Bullet，并提供持久化物理快照与修复引导 ABI；
@@ -51,9 +54,23 @@ Rust ABI v6 提供刚体、物理骨骼朝向、Joint frame、刚体动态状态
 
 - 求值结果与骨骼数值配对。depsgraph 更新时记下骨骼当时的 `matrix_basis`（`PoseInputAdapter.evaluated_basis`）；取用求值结果时，把它记成这份输入对应的数值，而不是骨骼此刻的数值。否则拖动中每隔一次求值就被当成「没有变化」丢掉，跟骨刚体一个 tick 不动、下一个 tick 走两三倍，挂在上面的链条被一下一下地拽。
 - 姿态已改但 Blender 还没求值的 tick 不走物理，时间留给下一步（`PreviewWorld.hold_pending_step`、`take_step_seconds`）。
-- 一个 tick 要补多个 1/60 秒步时，跟骨刚体的目标在各步之间均匀过渡：MMD 本体走 `_advance_wall_clock`（每步写一次骨骼目标，再走整一步）；PMX Editor 目标在 `pmx_editor_host.tick(spread=True)` 里按同样的方式放置。Blender 播放、极速播放和烘焙不走这条路，PMX Editor 目标在那里仍是每帧写一次。
+- 一个 tick 要补多个 1/60 秒步时，跟骨刚体的目标在各步之间均匀过渡：MMD 本体走 `_advance_wall_clock`（每步写一次骨骼目标，再走整一步）；PMX Editor 目标在 `pmx_editor_host.tick(spread=True)` 里按同样的方式放置。Blender 播放和烘焙不走这条路，PMX Editor 目标在那里仍是每帧写一次。
 - 一个 tick 的时间不够一个整步时不走物理。若这个 tick 为了读姿态把物理骨骼放回了动作数值（强制求值的路径，例如操作器调进来的 tick），上一步的结果仍然写回（会话标记 `output_displaced`）；不写回的话，下一个 tick 会把裸露的物理骨骼当成用户清空了姿态而自动重置物理。烘焙在帧率高于 60 时同理。
-- 极速模式的网格在绘制时取 Blender 刚求值的姿态，再把物理结果按「相对父骨」的形式叠上去（`FastPresenter.follow`、`PhysicsResolve.resolve_relative`），所以网格与骨架叠加层始终重合；插件自带播放时显示的仍是缓存的姿态。
+- 极速模式的网格在绘制时取 Blender 刚求值的姿态，再把物理结果按「相对父骨」的形式叠上去（`FastPresenter.follow`、`PhysicsResolve.resolve_relative`），所以网格与骨架叠加层始终重合；播放时画的是两帧之间的姿态，不取骨架当前的姿态。
+
+## 极速模式的播放
+
+播放就是 Blender 自己的播放。时间线每帧跳一次，预览的 tick 更密，所以显示和物理按墙钟走两帧之间的路（`PlaybackClock`、`PlaybackPoses`）：到了新的一帧，从正在显示的姿态出发，按骨插值走向这一帧求值后的姿态，最多落后时间线一帧。物理的时间按同样的份额切分，跟骨目标取插值后的姿态。停止播放时把剩下的路走完，结果正好是当前帧。
+
+时间线倒退（循环回到开头、拖动时间轴）时重置物理，但停在当前帧的姿态上，不恢复启动快照；Blender 显示仍恢复启动快照。
+
+每帧耗时原本主要花在 mmd_tools 的骨骼 Morph 绑定上：绑定 Morph 滑块后，骨架上每根骨、每个骨骼 Morph 都有几条驱动（庄方宜 1128 条，心月狐 1848 条），换一帧或动一根骨就全部重算，约 0.1 秒。它们读的 Morph 数值没变时结果也不变，所以极速模式运行时把它们静音；数值变了的那几条交还给 Blender。
+
+## 预览运行时存盘、撤销、打开文件
+
+- 存盘前收起预览的临时改动，存完放回（`PreviewSession.leave_scene` / `enter_scene`，`FastScene` 的存盘回调）：合并的显示代理、隐藏状态、静音的驱动、写回的物理骨姿态、刚体与 Joint 的位置、骨骼连接。用户在预览中摆的姿势照样存进文件。Blender 显示下要拆掉并重建显示代理，每次存盘多花约 1–4 秒。
+- 预览中产生的撤销步骤和自动保存的文件里仍带着这些改动，因此改过的对象上有标记（`mmd_station_fast_hidden`、`mmd_station_fast_muted`、`mmd_station_view_source`）。停止之后再撤销回这样的步骤，或打开这样的文件时，按标记还原。
+- 打开其它文件前先停止全部预览。
 
 ## 姿态来源
 

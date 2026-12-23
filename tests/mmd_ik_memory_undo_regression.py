@@ -94,6 +94,7 @@ def main():
     snapshot.root, snapshot.armature = root, armature
     snapshot.saved_root_matrix = root.matrix_world.copy()
     snapshot.saved_pose_basis = {"Control": Matrix.Translation((0.2, 0, 0))}
+    snapshot.rigids = snapshot.joints = ()
     snapshot.saved_rigid_matrices, snapshot.saved_joint_matrices = {}, {}
     original.suspended = True
     bpy.ops.pose.user_transforms_clear(only_selected=False)

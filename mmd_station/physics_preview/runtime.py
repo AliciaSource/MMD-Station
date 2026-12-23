@@ -28,9 +28,10 @@ from .ffi import (
     pmx_euler_to_blender_quaternion,
     transform_to_components,
 )
-from . import mmd_pose_source, pmx_editor_host, pmx_export, pose_math
+from . import fast_scene, mmd_pose_source, pmx_editor_host, pmx_export, pose_math
+from .fast_playback import PlaybackClock, PlaybackPoses
 from .pose_pipeline import PoseInputAdapter, PoseView
-from .presentation_proxy import PhysicsPresentationProxy
+from .presentation_proxy import PhysicsPresentationProxy, put_back_sources
 from .time_driver import PreviewDeadlineScheduler, PreviewTimeDriver
 
 
@@ -957,10 +958,16 @@ def _matrix_changed(first, second, epsilon=1.0e-5):
     )
 
 
-def _scene_time_seconds(scene):
+def _scene_frame_rate(scene):
     fps_base = float(scene.render.fps_base)
     fps = float(scene.render.fps) / fps_base if fps_base > 0.0 else 60.0
-    return (float(scene.frame_current) + float(scene.frame_subframe)) / max(fps, 1.0e-6)
+    return max(fps, 1.0e-6)
+
+
+def _scene_time_seconds(scene):
+    return (
+        float(scene.frame_current) + float(scene.frame_subframe)
+    ) / _scene_frame_rate(scene)
 
 
 def _scene_is_playing(scene):
@@ -1016,7 +1023,8 @@ class PreviewSession:
             else bool(fast_display)
         )
         self.fast_presenter = None
-        self.fast_transport = None
+        self.fast_scene = None
+        self.playback_poses = None
         self.library = default_library(self.solver_target)
         self.import_scale = _model_import_scale(root)
         self.world_scale = 1.0 / self.import_scale
@@ -1220,7 +1228,7 @@ class PreviewSession:
         # solver's results have not been written onto them again yet.
         self.output_displaced = False
         # Frame the pose source evaluates at when the scene is not where the
-        # motion is (baking from the action, the fast transport).
+        # motion is (baking from the action).
         self.pose_frame = None
         self.pose_source = None
         if getattr(settings, "preview_pose_source", "BLENDER") == "MMD":
@@ -1378,59 +1386,25 @@ class PreviewSession:
         return not self.fast_display and self.output_armature is self.armature
 
     def enable_fast_presenter(self):
-        from ..mmd_material_order import ordered_materials
-        from .fast_presenter import FastPresenter, presentable_meshes
+        from .fast_presenter import FastPresenter, invisible_dependents, presentable_meshes
 
-        from .fast_transport import FastTransport
-
-        if self.fast_presenter is not None:
-            self.fast_presenter.close()
-            self.fast_presenter = None
-        self.fast_transport = FastTransport(self)
-        self._fast_tick = 0
-        if bpy.app.background:
-            # No GPU context: the pipeline still runs, nothing is drawn.
-            return
         meshes = presentable_meshes(self.root, self.armature, bpy.context.view_layer)
         if not meshes:
             raise RuntimeError("极速模式需要至少一个由模型骨架变形的可见网格")
-        self.fast_presenter = FastPresenter(self, meshes, ordered_materials(self.root))
-
-    def rebase_start_snapshot(self):
-        """Make the current evaluated state the one that resets return to."""
-        _update_view_layer()
-        pose_bones = self.armature.pose.bones
-        self.saved_root_matrix = self.root.matrix_world.copy()
-        self.saved_armature_matrix = self.armature.matrix_world.copy()
-        self.motion_anchor_origin = _model_motion_anchor(self.armature)
-        self.saved_pose_basis = {
-            pose_bone.name: pose_bone.matrix_basis.copy() for pose_bone in pose_bones
-        }
-        self._saved_channels = tuple(
-            np.empty(len(pose_bones) * width, dtype=np.float32) for width in (3, 4, 3)
+        if not bpy.app.background:
+            # Without a GPU context the pipeline still runs, nothing is drawn.
+            self.fast_presenter = FastPresenter(self, meshes)
+        # The rigid bodies in the scene stay where they are: what shows their motion is
+        # the display's own drawing.
+        physics = [
+            obj
+            for obj in (*_rigid_objects(self.root), *_joint_objects(self.root))
+            if obj.visible_get()
+        ]
+        self.fast_scene = fast_scene.FastScene(
+            self.armature,
+            (*meshes, *invisible_dependents(self.armature, meshes), *physics),
         )
-        for name, buffer in zip(
-            ("location", "rotation_quaternion", "scale"),
-            self._saved_channels,
-        ):
-            pose_bones.foreach_get(name, buffer)
-        for rigid in _rigid_objects(self.root):
-            self.saved_rigid_matrices[rigid.name] = rigid.matrix_world.copy()
-            self.saved_object_channels[rigid.name] = _object_channels(rigid)
-        for joint in _joint_objects(self.root):
-            self.saved_joint_matrices[joint.name] = joint.matrix_world.copy()
-            self.saved_object_channels[joint.name] = _object_channels(joint)
-        for name in self.saved_basis:
-            self.saved_basis[name] = self.saved_pose_basis[name].copy()
-        for index in self.bone_offsets:
-            pose_bone = pose_bones.get(self.rigids[index].mmd_rigid.bone)
-            if pose_bone is not None:
-                bone_world = self.saved_armature_matrix @ pose_bone.bone.matrix_local
-                self.bone_offsets[index] = (
-                    bone_world.inverted_safe() @ self.rest_worlds[self.rigids[index].name][0]
-                )
-        self._refresh_hotpath_bindings()
-        self.pose_input.invalidate()
 
     def enable_presentation_proxy(self):
         if (
@@ -1452,6 +1426,42 @@ class PreviewSession:
         self.last_output_basis = self._capture_driver_rows()
         self.pose_input.invalidate()
         return True
+
+    def leave_scene(self):
+        """Put the scene back as it is without the preview, for a file to be saved.
+        Poses set by hand stay. Returns what enter_scene needs."""
+        pose_bones = self.armature.pose.bones
+        solved = {}
+        if self.presentation_proxy is not None:
+            self.presentation_proxy.close()
+            self.presentation_proxy = None
+            self.output_armature = self.armature
+            self._refresh_hotpath_bindings()
+        if self.canonical_output:
+            for name in self.driver_names:
+                solved[name] = pose_bones[name].matrix_basis.copy()
+                pose_bones[name].matrix_basis = self.saved_basis[name]
+            self._restore_start_snapshot(preserve_pose=True)
+        _set_bone_connections(self.armature, self.saved_bone_connections)
+        return solved
+
+    def enter_scene(self, solved):
+        _set_bone_connections(
+            self.armature, {name: False for name in self.saved_bone_connections}
+        )
+        for name, matrix_basis in solved.items():
+            self.armature.pose.bones[name].matrix_basis = matrix_basis
+        if solved:
+            self.show_result()
+            self.last_output_basis = self._capture_driver_rows()
+        self.pose_input.invalidate()
+
+    def show_result(self):
+        """Start the merged view of the default display, where the model allows it."""
+        try:
+            self.enable_presentation_proxy()
+        except RuntimeError as error:
+            self.presentation_proxy_error = str(error)
 
     def _refresh_hotpath_bindings(self):
         pose_bones = self.armature.pose.bones
@@ -1840,9 +1850,11 @@ class PreviewSession:
         # values back instead, so that running a preview leaves them, and a PMX
         # exported from them, exactly as they were.
         root_unmoved = self.root.matrix_world == self.saved_root_matrix
+        # Finding an object by name goes through all of them.
+        found = {obj.name: obj for obj in (*self.rigids, *self.joints)}
         for saved_matrices in (self.saved_rigid_matrices, self.saved_joint_matrices):
             for name, matrix_world in saved_matrices.items():
-                obj = bpy.data.objects.get(name)
+                obj = found.get(name) or bpy.data.objects.get(name)
                 if obj is None:
                     continue
                 if root_unmoved:
@@ -1884,19 +1896,25 @@ class PreviewSession:
             self.settings.preview_status = (
                 f"运行中：已自动重置物理 {self.auto_reset_count} 次"
             )
-        transport = self.fast_transport
-        if transport is not None and transport.playing:
-            step_seconds = self.world.pending_step_seconds
-            transport.advance(1.0 / 60.0 if step_seconds is None else step_seconds)
+        if self.fast_display and self.world.playback.active:
+            if self.playback_poses is None:
+                self.playback_poses = PlaybackPoses()
+            behind = self.world.playback.behind
+            seconds = _scene_time_seconds(self.scene)
+            pose = self.playback_poses.pose(
+                seconds,
+                behind,
+                lambda: pose_math.read_pose_matrices(self.armature.pose.bones),
+            )
             if self.pose_source is not None:
-                self.pose_source.aim(transport.frame)
-            pose = transport.pose(self.scene)
+                self.pose_source.aim(
+                    self.scene.frame_current_final - behind * _scene_frame_rate(self.scene)
+                )
             self._submit_pose_targets(pose, kinematic_only=True)
             self.pose_input.invalidate()
             self.pending_animation = pose
-            if transport.finished:
-                _settle_fast_transport(self)
             return
+        self.playback_poses = None
         if self.pose_source is not None:
             self.pose_source.aim(self.pose_frame)
         optimized_input = self._optimized_input_enabled()
@@ -2029,7 +2047,9 @@ class PreviewSession:
             )
             if self.fast_display:
                 resolved = self._fast_resolver.resolve(animation, physics)
-                self._present_fast(resolved, self._fast_resolver.driver_locals(resolved))
+                self._present_fast(
+                    resolved, transforms, self._fast_resolver.driver_locals(resolved)
+                )
             else:
                 resolved = self._resolver.resolve(animation, physics)
                 self._writer.write_basis(
@@ -2037,7 +2057,7 @@ class PreviewSession:
                     self._resolver.driver_basis(resolved, output_armature.pose.bones),
                 )
         elif self.fast_display:
-            self._present_fast(animation)
+            self._present_fast(animation, transforms)
         if present_output and evaluate_output:
             _update_view_layer()
             self._apply_type_zero_displays(type_zero_displays)
@@ -2052,17 +2072,23 @@ class PreviewSession:
             self.mmd_step_count += 1
         self.pending_animation = None
 
-    def _present_fast(self, pose, driver_locals=None):
+    def _present_fast(self, pose, transforms, driver_locals=None):
         presenter = self.fast_presenter
         if presenter is None:
             return
-        self._fast_tick += 1
-        if self._fast_tick % 12 == 0:
-            presenter.refresh_positions()
+        presenter.follow_scene(self.scene)
         presenter.submit(pose)
-        transport = self.fast_transport
-        if driver_locals is None or (transport is not None and transport.playing):
-            # The add-on's own playback shows cached poses Blender is not at.
+        if self.settings.preview_fast_content != "MESH":
+            rows = _transform_rows(transforms)[
+                self.body_offset:self.body_offset + len(self.rigids)
+            ].astype(np.float64)
+            matrices = np.zeros((len(rows), 4, 4), dtype=np.float64)
+            matrices[:, :3, :3] = pose_math.quaternions_to_matrices(rows[:, 3:7])
+            matrices[:, :3, 3] = rows[:, :3] * self.import_scale
+            matrices[:, 3, 3] = 1.0
+            presenter.submit_rigids(matrices)
+        if driver_locals is None or self.world.playback.active:
+            # Between two frames of the playback, where Blender never is.
             presenter.follow(None, None)
         else:
             # Otherwise the pose shown is the one Blender has evaluated when it
@@ -2165,7 +2191,9 @@ class PreviewSession:
         if self.fast_presenter is not None:
             self.fast_presenter.close()
             self.fast_presenter = None
-        self.fast_transport = None
+        if self.fast_scene is not None:
+            self.fast_scene.close()
+            self.fast_scene = None
         if self.presentation_proxy is not None:
             self.presentation_proxy.close()
             self.presentation_proxy = None
@@ -2203,6 +2231,8 @@ class PreviewWorld:
         self.editor_max_steps = pmx_editor_host.MAX_SUBSTEPS
         # Time of ticks that waited for Blender to evaluate an edited pose.
         self.held_seconds = 0.0
+        # Where the fast display is while Blender plays.
+        self.playback = PlaybackClock()
         # The clock is the wall clock: nothing plays, a pose is being edited by hand.
         self.wall_clock = False
         self.wall_time_bank = 0.0
@@ -2305,7 +2335,7 @@ class PreviewWorld:
             return False
         return self._advance(step_seconds, substeps)
 
-    def reset(self, prepared_session=None, preserve_pose_session=None):
+    def reset(self, prepared_session=None, preserve_pose_session=None, preserve_pose=False):
         self._discard_pending_step()
         bodies = []
         joints = []
@@ -2313,7 +2343,7 @@ class PreviewWorld:
         joint_source_eulers = []
         for session in self.sessions:
             if session is not prepared_session:
-                if session is preserve_pose_session:
+                if preserve_pose or session is preserve_pose_session:
                     session._restore_start_snapshot(preserve_pose=True)
                 else:
                     session._restore_start_snapshot()
@@ -2347,6 +2377,7 @@ class PreviewWorld:
                 session.scene.frame_subframe,
             )
             session.mmd_step_count = 0
+            session.playback_poses = None
             session.pose_input.invalidate()
             # A new solver has seen no bone target yet.
             session._target_keys = None
@@ -2403,30 +2434,37 @@ class PreviewWorld:
             int(self.sessions[0].settings.preview_substeps),
             1,
         )
-        transport_playing = any(
-            session.fast_transport is not None and session.fast_transport.playing
-            for session in self.sessions
-        )
-        sample = self.time_driver.sample_external if transport_playing else self.time_driver.sample
         playing = _scene_is_playing(scene)
-        self.wall_clock = not playing and not transport_playing
-        if not self.wall_clock:
+        self.wall_clock = not playing
+        if playing:
             # Time held while a pose was edited does not belong to a playback.
             self.held_seconds = 0.0
             self.wall_time_bank = 0.0
-        decision = sample(
+        fast = self.sessions[0].fast_display
+        last_wall_seconds = self.time_driver.last_wall_seconds
+        decision = self.time_driver.sample(
             scene_seconds=_scene_time_seconds(scene),
             wall_seconds=wall_seconds,
             playing=playing,
         )
         if decision.reset_required:
-            self.reset()
+            self.playback.stop()
+            # The fast display shows the frame the timeline went to; the start
+            # snapshot would put another pose there.
+            self.reset(preserve_pose=fast)
             decision = self.time_driver.sample(
                 scene_seconds=_scene_time_seconds(scene),
                 wall_seconds=wall_seconds,
                 playing=_scene_is_playing(scene),
             )
-        self.pending_step_seconds = decision.step_seconds
+        step_seconds = decision.step_seconds
+        if fast and playing and last_wall_seconds is not None:
+            step_seconds = self.playback.advance(
+                step_seconds, wall_seconds - last_wall_seconds, 1.0 / _scene_frame_rate(scene)
+            )
+        elif self.playback.active:
+            step_seconds += self.playback.stop()
+        self.pending_step_seconds = step_seconds
         return decision
 
     def outputs(self):
@@ -2595,10 +2633,46 @@ def renumber_preview_models(scene):
 @persistent
 def _ensure_preview_model_ids_after_load(_dummy):
     for scene in bpy.data.scenes:
+        # A file saved while a preview ran says that one is running.
+        scene.surface_proxy_creator.preview_running = False
+        scene.surface_proxy_creator.property_unset("preview_status")
         try:
             ensure_preview_model_ids(scene)
         except (AttributeError, RuntimeError):
             pass
+
+
+_LEFT_FOR_SAVING = []
+
+
+@persistent
+def _leave_before_save(_filepath):
+    for session in _ACTIVE_SESSIONS.values():
+        _LEFT_FOR_SAVING.append((session, session.leave_scene()))
+    _update_view_layer()
+
+
+@persistent
+def _enter_after_save(_filepath):
+    while _LEFT_FOR_SAVING:
+        session, solved = _LEFT_FOR_SAVING.pop()
+        session.enter_scene(solved)
+    _update_view_layer()
+
+
+@persistent
+def _put_back_views(_scene):
+    put_back_sources({
+        session.presentation_proxy.collection_name
+        for session in _ACTIVE_SESSIONS.values()
+        if session.presentation_proxy is not None
+    })
+
+
+@persistent
+def _stop_before_load(_filepath):
+    # The timer ends with the file, and the sessions hold its objects.
+    stop_preview()
 
 
 @persistent
@@ -2615,11 +2689,6 @@ def _ensure_preview_model_ids_after_update(scene, _depsgraph):
         for session in tuple(_ACTIVE_SESSIONS.values()):
             if session.scene is not scene:
                 continue
-            transport = session.fast_transport
-            if transport is not None and transport.cache and not transport.evaluating:
-                # Edited keys make every cached frame stale.
-                if _depsgraph.id_type_updated("ACTION"):
-                    transport.invalidate()
             if not any(
                 item in updated_ids
                 for item in (session.root, session.armature, session.armature.data)
@@ -2656,7 +2725,22 @@ def _ensure_preview_model_ids_deferred():
     return None
 
 
+_SCENE_HANDLERS = (
+    (bpy.app.handlers.save_pre, _leave_before_save),
+    (bpy.app.handlers.save_post, _enter_after_save),
+    (bpy.app.handlers.save_post_fail, _enter_after_save),
+    (bpy.app.handlers.undo_post, _put_back_views),
+    (bpy.app.handlers.redo_post, _put_back_views),
+    (bpy.app.handlers.load_post, _put_back_views),
+    (bpy.app.handlers.load_pre, _stop_before_load),
+)
+
+
 def register_model_id_service():
+    fast_scene.register_service()
+    for handlers, handler in _SCENE_HANDLERS:
+        if handler not in handlers:
+            handlers.append(handler)
     if _ensure_preview_model_ids_after_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_ensure_preview_model_ids_after_load)
     if _ensure_preview_model_ids_after_update not in bpy.app.handlers.depsgraph_update_post:
@@ -2666,6 +2750,10 @@ def register_model_id_service():
 
 
 def unregister_model_id_service():
+    fast_scene.unregister_service()
+    for handlers, handler in _SCENE_HANDLERS:
+        if handler in handlers:
+            handlers.remove(handler)
     if bpy.app.timers.is_registered(_ensure_preview_model_ids_deferred):
         bpy.app.timers.unregister(_ensure_preview_model_ids_deferred)
     if _ensure_preview_model_ids_after_load in bpy.app.handlers.load_post:
@@ -2689,10 +2777,7 @@ def _start_preview(context, root):
         except Exception:
             session.close(restore=True)
             raise
-    try:
-        session.enable_presentation_proxy()
-    except RuntimeError as error:
-        session.presentation_proxy_error = str(error)
+    session.show_result()
     interaction_group = root.spx_mmd_interaction_group_id
     world_key = (
         "group",
@@ -2815,135 +2900,6 @@ def reset_all_previews():
     for session in _ACTIVE_SESSIONS.values():
         session.settings.preview_status = "运行中：已恢复全部启动快照并重置物理"
     return tuple(_ACTIVE_SESSIONS.values())
-
-
-def _fast_sessions():
-    return [
-        session
-        for session in _ACTIVE_SESSIONS.values()
-        if session.fast_transport is not None
-    ]
-
-
-def _settle_fast_transport(session):
-    """Stop playing and leave Blender's timeline on the shown frame."""
-    transport = session.fast_transport
-    transport.playing = False
-    transport.settle_scene(session.scene)
-    session.pose_input.invalidate()
-    if session.world is not None:
-        session.world.time_driver.resync_scene(_scene_time_seconds(session.scene))
-
-
-def fast_transport_info():
-    sessions = _fast_sessions()
-    if not sessions:
-        return None
-    transport = sessions[0].fast_transport
-    if not transport.playing:
-        for session in sessions:
-            session.fast_transport.configure(session.scene)
-    return {
-        "playing": any(session.fast_transport.playing for session in sessions),
-        "frame": transport.frame,
-        "start": transport.start,
-        "end": transport.end,
-        "cached": min(session.fast_transport.cached_count for session in sessions),
-        "total": transport.frame_count,
-        "positioned": transport.positioned,
-    }
-
-
-def _restart_fast_transport(scene, sessions):
-    for session in sessions:
-        transport = session.fast_transport
-        transport.configure(scene)
-        transport.frame = float(transport.start)
-        transport.finished = False
-        transport.positioned = True
-    for session in sessions:
-        session.fast_transport.sample(scene, session.fast_transport.start)
-    first = sessions[0].fast_transport
-    first.evaluating = True
-    try:
-        scene.frame_set(first.start)
-    finally:
-        first.evaluating = False
-    for session in sessions:
-        session.rebase_start_snapshot()
-    for world in tuple(dict.fromkeys(session.world for session in sessions)):
-        world.reset()
-
-
-def fast_transport_play(context):
-    sessions = _fast_sessions()
-    if not sessions:
-        raise RuntimeError("极速模式尚未启动")
-    if any(
-        not session.fast_transport.positioned or session.fast_transport.finished
-        for session in sessions
-    ):
-        _restart_fast_transport(context.scene, sessions)
-    for session in sessions:
-        session.fast_transport.playing = True
-        session.world.time_driver.reset()
-    return sessions[0].fast_transport
-
-
-def fast_transport_pause():
-    for session in _fast_sessions():
-        if session.fast_transport.playing:
-            _settle_fast_transport(session)
-
-
-def fast_transport_stop(context):
-    sessions = _fast_sessions()
-    if not sessions:
-        raise RuntimeError("极速模式尚未启动")
-    for session in sessions:
-        session.fast_transport.playing = False
-    _restart_fast_transport(context.scene, sessions)
-    for session in sessions:
-        session.fast_transport.positioned = False
-
-
-def fast_transport_clear_cache():
-    for session in _fast_sessions():
-        session.fast_transport.invalidate()
-
-
-def fast_transport_precache(context, budget_seconds=0.04):
-    """Evaluate missing frames for a while; returns how many are still missing."""
-    sessions = _fast_sessions()
-    if not sessions:
-        return 0
-    scene = context.scene
-    for session in sessions:
-        session.fast_transport.configure(scene)
-    missing = sorted({
-        frame
-        for session in sessions
-        for frame in session.fast_transport.missing_frames()
-    })
-    deadline = time.perf_counter() + budget_seconds
-    done = 0
-    for frame in missing:
-        for session in sessions:
-            session.fast_transport.sample(scene, frame)
-        done += 1
-        if time.perf_counter() >= deadline:
-            break
-    return len(missing) - done
-
-
-def set_runtime_suspended(suspended):
-    global _RUNTIME_SUSPENDED
-    _RUNTIME_SUSPENDED = bool(suspended)
-    if not suspended:
-        for session in _ACTIVE_SESSIONS.values():
-            session.pose_input.invalidate()
-        for world in _ACTIVE_WORLDS.values():
-            world.time_driver.reset()
 
 
 _JOB_PAUSED = False

@@ -1,5 +1,24 @@
 # Development Log
 
+## 2026-12-23 - v1.0.4-dev 极速模式重做；预览中存盘不再丢网格；MMD IK 接管每帧更快
+
+- 目的：用户不喜欢原来的极速模式，要求重新设计，且不要 MMD 材质预览。检查过程中又发现两类问题：Blender 显示的物理预览运行时存盘会损坏文件；IK 接管对外形与源 PMX 不同的模型误判动作被改过。
+- 关键文件：`mmd_station/physics_preview/fast_presenter.py`（重写）、`fast_scene.py`（新）、`fast_playback.py`（新）、`fast_transport.py`（删除）、`runtime.py`、`presentation_proxy.py`、`time_driver.py`、`ffi.py`、`ui.py`，`mmd_station/mmd_ik_runtime/evaluator.py`、`vmd_motion.py`，`mmd_station/blender_compat.py`，`mmd_station/i18n/catalog.py`，`tests/physics_fast_display_regression.py`（新）、`tests/mmd_07_fast_display_regression.py`（由 `mmd_07_fast_transport_regression.py` 改名重写）。
+- 行为：
+  - 极速模式的外观：不带材质的素模，受物理影响的部位按权重染成淡蓝（可关）；「显示内容」可在运行中切换网格、网格加刚体线框、只看刚体。贴图只用来镂空；当前几乎透明的材质不画。姿态模式下在网格上补画骨骼线。形态键由插件自己求值，因为 Blender 不对隐藏网格的形态键求值。
+  - 极速模式的播放：删掉自带播放器、姿态缓存和预缓存，直接跟随 Blender 播放；两帧之间按墙钟走位，最多落后一帧。循环回到开头或拖动时间轴时，物理在当前帧的姿势上重新开始，不再跳回启动时的姿势；Blender 显示不变。
+  - 速度的来源：换帧慢的主因是 mmd_tools 骨骼 Morph 的绑定驱动，运行时在它们读的数值不变期间静音，数值变了的交还给 Blender。
+  - 存盘：Blender 显示的预览运行时，原网格被移进不属于场景的集合，存出的文件只剩合并代理；重新打开再存一次，原网格就没了（旧代码实测庄方宜 78 个网格剩 11 个）。现在存盘前收起、存完放回，文件与没开预览时一致，手动摆的姿势保留。停止预览后撤销回预览中的步骤、打开预览中自动保存的文件时，按对象上的标记还原。打开其它文件前先停止预览；读档后清掉一起存进去的「正在预览」标记。
+  - 重置物理：欧拉角转换的结果按输入字节缓存，心月狐（720 个刚体）2.7 → 1.0 s，庄方宜 1.2 → 0.33 s；启动同样受益。
+  - IK 接管：换算比例取动作关键帧与源 VMD 的比值，不再取自源 PMX，所以外形与源 PMX 不同的模型上，没改过的动作不再被当成改过的；每帧只解算和提交 IK 依赖的骨骼，换帧前不再无谓地写回骨骼。
+- 波及：Blender 显示的画面与物理结果不变，存盘时因为要拆掉并重建合并代理，多花约 1.4 s（庄方宜）/ 3.8 s（心月狐），只在预览运行时发生。烘焙不变。场景属性新增 `preview_fast_content`、`preview_fast_tint`；操作器 `surface_proxy.fast_transport`、`surface_proxy.fast_transport_precache` 已删除。手册第 9 节新增「显示方式」，原 9.3 顺延为 9.4。
+- 验证：
+  - 默认自包含矩阵 4.4.3 / 5.2.1 LTS / 5.3.0 共 117 / 117（39 项 × 3）；達妮婭真实工程用例 18 / 18（5.3.0）；离线单测 29 / 29。本机 4.5 没有可执行文件，4.5 LTS 未测。
+  - 真实窗口（隐藏桌面，5.3.0，工程原样，30 fps 动作）：庄方宜 57.5 帧，用户自己的窗口布局 46.4 帧，同条件的 Blender 显示 4.4 帧；心月狐 36.3 / 36.9 帧。开启 IK 接管时庄方宜 25.3 帧、心月狐 9.4 帧（改动前 8.8 / 4.2），剩下的时间主要是 Blender 对骨架的第二次求值。
+  - 真实窗口拖动骨骼（两个 DLL × 两种显示，庄方宜）：跟骨刚体落后中位数不超过 0.14°，没有触发重置。
+  - 真实窗口里播放中存盘、撤销、停止后撤销、运行中打开文件：5.3.0 与 4.4.3 极速模式、5.2.1 Blender 显示均无残留。
+- 版本：v1.0.4-dev，源码 Junction 直接生效，不打包 ZIP、不 push。
+
 ## 2026-12-23 - v1.0.4-dev MMD IK 接管改为以 Blender 的动作和骨骼为准；快速烘焙使用接管后的腿
 
 - 目的：用户问 IK 对齐是否一键可用、与物理是否冲突，检查时发现几处 bug，用户要求全部修好：关闭或刷新接管后动作从模型上丢失；开启当帧姿势不对（真实模型膝盖差 4.5 cm）；在曲线编辑器改过的关键帧、手动摆的骨骼、换掉的动作、改过的 IK 角度限制和 IK 开关都不生效，腿仍按原 VMD 走；快速烘焙和修复物理不认接管，腿用的是 Blender 自带 IK（莱万汀 + 6392 帧动作，脚踝最多差 26 cm）；长动作越往后播放越慢。
@@ -871,8 +890,3 @@
 
 - 修复“创建镜像 Joint / 同步镜像 Joint”在一端为中线 `_M` 刚体时直接计为跳过的问题。`_M` 仍保留为普通无左右名称的镜像副本标记；但当该刚体确实位于骨架局部 X 中线时，Joint 镜像端点解析现在允许左右两侧共享它，不再因为 `_source_side == "M"` 错误拒绝已有的另一侧端点。
 - `tests/mirror_underscore_suffix_regression.py` 新增中线 `_M` 可共享、非中线 `_M` 不可误共享的边界回归。Blender 4.4.3 focused regression 输出 `MIRROR_UNDERSCORE_SUFFIX_REGRESSION_OK`；另以 `D:\MMD\模型\Alicia\鳴潮-達尼婭\達尼婭\24.blend` 只读载入并在内存中验证 `左Bone_Piao210`：创建得到右侧 Joint，随后同步成功，两个阶段均 `skipped=0`，未保存测试工程。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
-
-## 2026-08-28 - V0.1.8 单目标 Material Morph 预设免勾选
-
-- 调整 Morph 编辑器材质详情中的“预设：隐藏 / 预设：显示”：当前 Material Morph 只有一个目标时，即使详情行未勾选也会直接对唯一目标应用预设；有两个或以上目标时仍必须至少勾选一行，未勾选会保持原警告并取消操作。按钮悬停说明同步明确单目标与多目标边界。
-- `tests/mmd_morph_editor_regression.py` 新增单目标未勾选时隐藏、显示两个预设均成功，以及双目标全部未勾选时仍拒绝执行的回归覆盖；Blender 4.4.3 focused regression 输出 `MMD_MORPH_EDITOR_REGRESSION_OK`，`py_compile` 与 `git diff --check` 通过。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。

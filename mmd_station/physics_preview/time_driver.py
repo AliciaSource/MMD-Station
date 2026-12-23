@@ -78,25 +78,6 @@ class PreviewTimeDriver:
             return StepDecision(0.0, True, "clock-rewind")
         return StepDecision(self._clamp_step(wall_delta), False, "wall")
 
-    def sample_external(self, scene_seconds, wall_seconds, playing):
-        """Wall-clock step while something else owns the timeline position.
-
-        Scene time is only remembered, so leaving this mode is not seen as a seek.
-        """
-        scene_seconds = float(scene_seconds)
-        wall_seconds = float(wall_seconds)
-        if self.last_wall_seconds is None:
-            self._remember(scene_seconds, wall_seconds, bool(playing))
-            return StepDecision(self.fixed_step_seconds, False, "initial")
-        wall_delta = max(wall_seconds - self.last_wall_seconds, 0.0)
-        self._remember(scene_seconds, wall_seconds, bool(playing))
-        return StepDecision(self._clamp_step(wall_delta), False, "external")
-
-    def resync_scene(self, scene_seconds):
-        """Accept the current timeline position without treating it as a seek."""
-        if self.last_scene_seconds is not None:
-            self.last_scene_seconds = float(scene_seconds)
-
     def _clamp_step(self, value):
         return min(value, self.fixed_step_seconds * self.max_substeps)
 

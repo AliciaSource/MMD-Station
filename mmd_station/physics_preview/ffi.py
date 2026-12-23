@@ -1,4 +1,5 @@
 import ctypes
+import functools
 import pathlib
 import platform
 
@@ -311,15 +312,22 @@ def preload_libraries():
 
 
 def pmx_euler_to_blender_quaternion(value, library=None):
-    library = library or default_library()
+    angles = bytes(Vec3.from_value(value))
+    return Quat.from_buffer_copy(_converted_euler(library or default_library(), angles))
+
+
+@functools.lru_cache(maxsize=65536)
+def _converted_euler(library, angles):
+    # The DLL takes a third of a millisecond for each, and a reset asks for the same
+    # ones again; keyed by the bytes, which tell -0.0 from 0.0.
     output = Quat()
     result = library.dll.mmd_solver_pmx_euler_to_blender_quaternion(
-        Vec3.from_value(value),
+        Vec3.from_buffer_copy(angles),
         ctypes.byref(output),
     )
     if result != 0:
         raise RuntimeError("PMX Euler 转换失败")
-    return output
+    return bytes(output)
 
 
 class Solver:

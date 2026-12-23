@@ -8,7 +8,9 @@
 
 - Fix the motion disappearing from the model after turning MMD IK compatibility off or refreshing it, a wrong pose on the frame it was turned on, and an unkeyed pose or the solved legs being taken for a pose made by hand after a physics preview or bake.
 
-- MMD IK compatibility no longer gets slower the further a long motion plays. On a 6392-frame test motion a frame near 4000 took 1.08 s; it now takes 0.023 s, the same as at the start.
+- MMD IK compatibility no longer gets slower the further a long motion plays. On a 6392-frame test motion a frame near 4000 took 1.08 s; it now takes 0.023 s, the same as at the start. Playback in Fast Mode with the takeover on is 2 to 3 times as fast as before on two large models.
+
+- MMD IK compatibility no longer takes an unedited motion for an edited one on models whose proportions differ from their source PMX.
 
 - PMX export keeps Bone Morph and IK edits made in Blender. Models that remember their source PMX used to get every Bone Morph and the IK settings back from that file on export, so changed values were lost; now a value is taken from the source file only where it is unchanged apart from rounding, which keeps untouched data bit for bit identical to the source. A repeat export in the same session after a change to an IK constraint (iterations, angle limits, targets) is now a full export instead of reusing the bones of the previous one.
 
@@ -20,11 +22,15 @@
 
 - Speed up the physics preview write-back: solver results are resolved and written to the physics bones in bulk, and interactive ticks no longer force a scene evaluation when the pose input changes. While a bone is dragged, the rigid bodies that follow bones take the pose of each redraw in turn and, when a tick has to make up several physics steps, walk there in equal parts, so the chains attached to them are not jerked.
 
-- Add a display selector above the start button. "Blender Display" stays the default; "Fast Mode" lets the add-on skin and draw the model on the GPU with MMD material values to check physics at a high frame rate, without Blender materials. While a pose is edited by hand, the mesh is drawn on the pose Blender has just evaluated, with the physics results carried onto it, so it stays on the bone overlay.
+- Add a display selector above the start button. "Blender Display" stays the default. "Fast Mode" draws the model on the GPU as plain clay, without textures or materials, to check physics at a high frame rate: what physics moves is tinted light blue, and the rigid bodies can be shown as wires over the mesh or on their own. Materials hidden at the moment are not drawn. Posing works as usual, with the mesh on the pose Blender has just evaluated.
 
 - Rearrange the physics preview panel: status in the title row, scope, models, display and transport first; solver settings, rigid body tools and notes in collapsible sections.
 
-- Fast Mode gets its own playback: each frame's pose is read from Blender once and cached, then the add-on plays the motion with physics at display rate without advancing Blender's timeline. The solver steps on a worker thread while Blender redraws.
+- Fast Mode follows Blender's own playback, with its timeline, sound and looping. Mesh and physics move smoothly between two frames, at most one frame behind. While it runs, the drivers that bind Bone Morphs are paused as long as their morph values do not change; on a model with 1,100 of them a frame change takes 5 ms instead of 87 ms. The solver steps on a worker thread while Blender redraws.
+
+- Saving a project while a physics preview runs no longer stores the preview's temporary state. With the default display, the file used to hold the merged preview mesh in place of the split meshes, which were in no collection any more and were lost on the next save. Undoing to a step made during a preview that has since been stopped now puts the meshes back as well, and opening another file stops the preview first.
+
+- Starting and resetting a physics preview is faster: resetting a model with 720 rigid bodies takes 1.0 s instead of 2.7 s.
 
 - Rebuild the MMD-target physics solver with the pinned Visual C++ 2010 SP1 compiler. A build made with a current compiler matched MikuMikuDance on only 46 of 339 bodies after one step; the rebuilt solver matches all 339, and replays two recorded MikuMikuDance playbacks call by call (more than 360 consecutive steps each) with every rigid body bit for bit identical. Rigid bodies that follow bones are now driven the way MikuMikuDance drives them, so the chains attached to them follow as closely as they do there; previews and bakes with the MMD target change accordingly.
 

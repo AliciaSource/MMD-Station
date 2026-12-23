@@ -82,6 +82,24 @@ class VmdMotion:
             enabled = bool(states.get(encoded, enabled))
         return enabled
 
+    def import_scale(self, curves, bones, start):
+        """The scale the motion was brought into Blender with, read off the farthest key
+        of each bone; None when no bone goes anywhere. bones: (pose bone, name)."""
+        ratios = []
+        for pose_bone, name in bones:
+            path = f"{pose_bone.path_from_id()}.location"
+            location = [curves.get((path, index)) for index in range(3)]
+            rows = self.keys(name)
+            if None in location or not len(rows):
+                continue
+            distances = np.linalg.norm(rows["location"], axis=1)
+            key = int(np.argmax(distances))
+            if distances[key] > 0.1:
+                frame = float(rows["frame"][key]) + start
+                shown = [curve.evaluate(frame) for curve in location]
+                ratios.append(float(np.linalg.norm(shown) / distances[key]))
+        return float(np.median(ratios)) if ratios else None
+
     def matches(self, curves, pose_bone, name, start, scale):
         """Whether the curves of a bone hold this motion, frame 0 of it being at start.
 

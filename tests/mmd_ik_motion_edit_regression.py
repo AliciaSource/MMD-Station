@@ -293,6 +293,51 @@ def posed_by_hand(folder):
     check("bone without keys posed by hand", max(now, model.gap()) < 2e-3, f"{now:.5f} {model.gap():.5f}")
 
 
+def keeps_hand_pose(folder):
+    """What nothing animates is the same after many frames as when it was posed."""
+    model = Fixture(folder, "hand_pose")
+    model.enable()
+    model.show(10)
+    knee, hip = model.bones[KNEE], model.bones[HIP]
+    hip.scale = (1.2, 1.2, 1.2)
+    knee.location.x += 0.02
+    bpy.context.view_layer.update()
+    known = session(model).input_basis
+    posed = known[knee.name].copy()
+    before = model.show(20)
+    for frame in (*range(21, 45), START, 33):
+        model.show(frame)
+    again = model.show(20)
+    # A scaled bone is rounded when its pose is put back, which the IK enlarges.
+    check("a hand pose gives the same frame again", distance(before, again) < 2e-4,
+          f"{distance(before, again):.6f}")
+    model.disable()
+    off = max(abs(a - b) for x, y in zip(knee.matrix_basis, posed) for a, b in zip(x, y))
+    check("a hand pose without keys comes back", off < 1e-5 and posed.translation.length > 0.01,
+          f"{off:.7f}")
+    check("a scale without keys comes back", max(abs(value - 1.2) for value in hip.scale) < 1e-5,
+          f"{tuple(hip.scale)}")
+
+
+def reshaped_model(folder):
+    """The motion is the file's, whatever the bones were moved to in Blender."""
+    model = Fixture(folder, "reshaped")
+    bpy.ops.object.mode_set(mode="EDIT")
+    for name, factor in ((HIP, 1.06), (KNEE, 1.15), (ANKLE, 1.3), (IK, 1.3)):
+        bone = model.armature.data.edit_bones[model.bones[name].name]
+        bone.head.z *= factor
+        bone.tail.z *= factor
+    bpy.ops.object.mode_set(mode="OBJECT")
+    model.enable()
+    gaps = []
+    for frame in range(START, 50, 7):
+        model.show(frame)
+        gaps.append(model.gap())
+    check("motion on a reshaped model is read from its file", not session(model).from_blender,
+          session(model).edited_bone)
+    check("motion on a reshaped model", max(gaps) < 1e-2, f"{max(gaps):.5f}")
+
+
 def changed_limits(folder):
     model = Fixture(folder, "limits")
     knee = model.bones[KNEE]
@@ -422,7 +467,7 @@ def main():
     mmd_station.register()
     with tempfile.TemporaryDirectory() as directory:
         for run in (first_frame, keeps_action, edits_before, edits_while_on, key_inserted,
-                    other_motion, posed_by_hand, changed_limits,
+                    other_motion, posed_by_hand, keeps_hand_pose, reshaped_model, changed_limits,
                     ik_switched_off, mirrored, bakes, repaired):
             try:
                 run(Path(directory))
