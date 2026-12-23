@@ -415,9 +415,11 @@ Choose it above the start button; it cannot be changed while a preview runs:
 - **Fast Mode**: the add-on draws the model on the GPU as plain clay, without
   textures or materials, for checking the physics. Play with the space bar or
   the timeline and pose as usual. During playback the picture moves smoothly
-  from frame to frame, at most one frame behind the timeline. When playback
-  loops to the start, or the timeline is scrubbed, physics starts again from
-  the pose of that frame.
+  from frame to frame, at most one frame behind the timeline.
+
+With either display, physics starts again from the pose of the frame gone to
+when playback loops to the start, when you jump to another frame during
+playback and when the timeline is scrubbed.
 
 The options of Fast Mode can be changed while it runs:
 

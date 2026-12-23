@@ -1,11 +1,16 @@
 """The fast display while Blender plays.
 
 Blender goes from frame to frame at the frame rate of the scene. The display and the
-physics walk the way in between at the speed of the clock, so both move evenly at the
-rate of the preview, at most one frame behind the timeline.
+physics walk the way in between at the speed of the clock, at most one frame behind the
+timeline, and only by whole steps of the solver, so that the result does not depend on
+the refresh rate.
 """
 
+import math
+
 from . import pose_math
+
+STEP_SECONDS = 1.0 / 60.0
 
 
 class PlaybackClock:
@@ -14,11 +19,14 @@ class PlaybackClock:
     def __init__(self):
         self.active = False
         self.behind = 0.0
+        # Time that passed without a step of its own, up to half a step either way.
+        self.unspent = 0.0
 
     def stop(self):
         """Returns the time still to be walked."""
         rest, self.behind = self.behind, 0.0
         self.active = False
+        self.unspent = 0.0
         return rest
 
     def advance(self, scene_step, wall_step, frame_seconds):
@@ -26,9 +34,17 @@ class PlaybackClock:
         display goes on by."""
         self.active = True
         self.behind += scene_step
-        step = min(self.behind, max(wall_step, 0.0))
-        step = max(step, self.behind - frame_seconds)
-        self.behind -= step
+        self.unspent += max(wall_step, 0.0)
+        steps = min(
+            round(self.unspent / STEP_SECONDS),
+            math.floor(self.behind / STEP_SECONDS + 1.0e-4),
+        )
+        steps = max(
+            steps, math.ceil((self.behind - frame_seconds) / STEP_SECONDS - 1.0e-4), 0
+        )
+        step = steps * STEP_SECONDS
+        self.unspent = min(max(self.unspent - step, -0.5 * STEP_SECONDS), 0.5 * STEP_SECONDS)
+        self.behind = max(self.behind - step, 0.0)
         return step
 
 

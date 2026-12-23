@@ -26,8 +26,11 @@ def write_chain_pmx(path, bones, rigids=(), joints=()):
     for bone in bones:
         data += _text(bone["name"]) + _text(bone["name"])
         data += struct.pack("<3fb i H", *bone["position"], bone.get("parent", -1), bone.get("level", 0),
-                            bone.get("flags", 0x001E) | (0x0020 if "ik" in bone else 0))
-        data += struct.pack("<3f", 0.0, 1.0, 0.0)
+                            bone.get("flags", 0x001E) | (0x0020 if "ik" in bone else 0)
+                            | (bone["append"].get("flags", 0x0100) if "append" in bone else 0))
+        data += struct.pack("<3f", *bone.get("tail", (0.0, 1.0, 0.0)))
+        if "append" in bone:
+            data += struct.pack("<bf", bone["append"]["bone"], bone["append"]["influence"])
         ik = bone.get("ik")
         if ik is not None:
             links = ik["links"]

@@ -197,6 +197,8 @@ def main():
     runtime._save_state(root, state)
     finish_undo()
     assert root.name not in evaluator._SESSIONS
+    snapshot.scene = bpy.context.scene
+    snapshot.start_frame = (snapshot.scene.frame_current, snapshot.scene.frame_subframe)
     snapshot._restore_start_snapshot()
     assert abs(control.matrix_basis.translation.x - 0.2) < 1.0e-6
     bpy.ops.object.mode_set(mode="OBJECT")

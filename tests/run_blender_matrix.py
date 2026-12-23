@@ -30,7 +30,7 @@ CASES = (
     "mmd_ik_memory_undo_regression", "mmd_ik_motion_edit_regression",
     "mmd_pose_source_regression",
     "pmx_editor_drive_regression", "physics_rest_binding_regression",
-    "physics_interactive_drag_regression",
+    "physics_interactive_drag_regression", "physics_playback_regression",
     "mmd_ordering_user_control_regression", "mmd_rigid_scale_diagnostic_regression",
     "mmd_shadow_regression", "physics_bake_regression", "physics_fast_display_regression",
     "physics_pose_alignment_regression",

@@ -156,6 +156,13 @@ class PoseInputAdapter:
         self.evaluated_basis = None
         self.force_presentation = True
 
+    def frame_evaluated(self):
+        """Blender has gone to a frame and evaluated the whole of it: the pose there is
+        now is the one of the values the bones have."""
+        self.external_input_evaluated = True
+        self.evaluated_basis = None
+        self.deferred_output_pending = False
+
     def raw_input_changes(self):
         session = self.session
         if self.cached_animation_pose is None:

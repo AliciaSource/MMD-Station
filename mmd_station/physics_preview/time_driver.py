@@ -45,11 +45,14 @@ class PreviewTimeDriver:
         self.last_scene_seconds = None
         self.last_wall_seconds = None
         self.last_playing = None
+        # When the scene time last went on.
+        self.moved_wall_seconds = None
 
     def reset(self):
         self.last_scene_seconds = None
         self.last_wall_seconds = None
         self.last_playing = None
+        self.moved_wall_seconds = None
 
     def sample(self, scene_seconds, wall_seconds, playing):
         scene_seconds = float(scene_seconds)
@@ -64,12 +67,16 @@ class PreviewTimeDriver:
 
         scene_delta = scene_seconds - self.last_scene_seconds
         wall_delta = wall_seconds - self.last_wall_seconds
+        since_moved = wall_seconds - self.moved_wall_seconds
         self._remember(scene_seconds, wall_seconds, playing)
         if playing:
             if scene_delta < -1.0e-9:
                 return StepDecision(0.0, True, "timeline-rewind")
             if scene_delta <= 1.0e-9:
                 return StepDecision(0.0, False, "timeline-idle")
+            if scene_delta > since_moved + self.fixed_step_seconds * self.max_substeps:
+                # Further than playing took it, by more than one step can make up.
+                return StepDecision(0.0, True, "timeline-seek")
             return StepDecision(self._clamp_step(scene_delta), False, "timeline")
 
         if abs(scene_delta) > 1.0e-9:
@@ -82,6 +89,8 @@ class PreviewTimeDriver:
         return min(value, self.fixed_step_seconds * self.max_substeps)
 
     def _remember(self, scene_seconds, wall_seconds, playing):
+        if scene_seconds != self.last_scene_seconds or playing != self.last_playing:
+            self.moved_wall_seconds = wall_seconds
         self.last_scene_seconds = scene_seconds
         self.last_wall_seconds = wall_seconds
         self.last_playing = playing

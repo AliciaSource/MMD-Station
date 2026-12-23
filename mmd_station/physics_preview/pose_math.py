@@ -6,7 +6,7 @@ the pose, one batched hierarchy resolve, one bulk write.  Matrices are row-major
 """
 
 import numpy as np
-from mathutils import Matrix
+from mathutils import Euler, Matrix
 
 
 def _from_rna(buffer, count):
@@ -259,13 +259,99 @@ def reconstruct_authored(layout, pose, basis, levels, pose_bones):
     return pose
 
 
+class AppendFollowers:
+    """The bones that take the rotation or movement of a physics bone by an append
+    transform. Blender evaluates mmd_tools' constraints for them; a pose that is
+    resolved without Blender needs the same."""
+
+    def __init__(self, layout, pose_bones, driver_indices):
+        moved = {int(index) for index in driver_indices}
+        sources = {}
+        for index, pose_bone in enumerate(pose_bones):
+            if index in moved:
+                continue
+            rotation, location = (
+                pose_bone.constraints.get(name)
+                for name in ("mmd_additional_rotation", "mmd_additional_location")
+            )
+            rotation = None if rotation is None or rotation.mute else rotation
+            location = None if location is None or location.mute else location
+            if rotation is None and location is None:
+                continue
+            source = layout.index.get(pose_bone.mmd_bone.additional_transform_bone)
+            # mmd_tools reads the source through a pair of helper bones when the axes
+            # of the two bones differ: one below the source, one next to it.
+            target = layout.index.get((rotation or location).subtarget)
+            if source is None or target is None:
+                continue
+            dummy = layout.index.get("_dummy_" + pose_bone.name)
+            sources[index] = (
+                source, target, target if target == source else dummy,
+                float(pose_bone.mmd_bone.additional_transform_influence),
+                rotation is not None, location is not None,
+            )
+        self.plan = []
+        while True:
+            # A bone comes after the one it follows.
+            ready = [index for index, item in sources.items() if item[0] in moved]
+            if not ready:
+                break
+            for index in ready:
+                _source, target, shown, influence, rotates, moves = sources.pop(index)
+                parent = int(layout.parent[target])
+                self.plan.append((
+                    index,
+                    np.flatnonzero(layout.descendants([index])),
+                    int(layout.parent[index]), layout.rest_local[index][:3, :3],
+                    parent, np.linalg.inv(layout.rest_local[target]), shown,
+                    influence, rotates, moves,
+                ))
+                moved.add(index)
+
+    def apply(self, resolved, animation):
+        """Put into ``resolved`` what the bones follow there instead of what they
+        follow in ``animation``. Everything below them goes along."""
+        for (
+            index, carried, owner_parent, owner_rest,
+            parent, rest_inverse, shown, influence, rotates, moves,
+        ) in self.plan:
+            before, after = (
+                rest_inverse
+                @ (np.linalg.inv(pose[parent]) @ pose[shown] if parent >= 0 else pose[shown])
+                for pose in (animation, resolved)
+            )
+            placed = resolved[index].copy()
+            if rotates:
+                placed[:3, :3] = (
+                    placed[:3, :3]
+                    @ _appended_rotation(before, influence).T
+                    @ _appended_rotation(after, influence)
+                )
+            if moves:
+                offset = owner_rest @ (influence * (after[:3, 3] - before[:3, 3]))
+                if owner_parent >= 0:
+                    offset = resolved[owner_parent][:3, :3] @ offset
+                placed[:3, 3] += offset
+            resolved[carried] = (placed @ np.linalg.inv(resolved[index])) @ resolved[carried]
+
+
+def _appended_rotation(local, influence):
+    """What mmd_tools' constraint makes of the source's rotation: its Euler angles
+    times the influence."""
+    euler = to_blender_matrix(local).to_euler("ZYX" if influence < 0 else "XYZ")
+    return from_blender_matrix(
+        Euler([angle * influence for angle in euler], "XYZ").to_matrix()
+    )
+
+
 class PhysicsResolve:
     """Hierarchy resolve of physics results for a fixed set of driver bones."""
 
-    def __init__(self, layout, driver_indices, driver_modes, members=None):
+    def __init__(self, layout, driver_indices, driver_modes, members=None, followers=None):
         self.layout = layout
         self.driver_indices = np.asarray(driver_indices, dtype=np.int64)
         self.driver_modes = np.asarray(driver_modes, dtype=np.int64)
+        self.followers = followers
         self.members = layout.closure(self.driver_indices) if members is None else members
         self.levels = layout.levels(self.members)
         slot = np.full(layout.count, -1, dtype=np.int64)
@@ -316,6 +402,8 @@ class PhysicsResolve:
                 scale = np.linalg.norm(inherited[:, :3, :3], axis=1)
                 inherited[:, :3, :3] = rotation * scale[:, np.newaxis, :]
                 resolved[targets] = inherited
+        if self.followers is not None:
+            self.followers.apply(resolved, animation)
         return resolved
 
     def driver_locals(self, resolved):
@@ -357,6 +445,8 @@ class PhysicsResolve:
                 if (~rooted).any():
                     placed[~rooted] = resolved[parents[driven][~rooted]] @ local[~rooted]
                 resolved[level[driven]] = placed
+        if self.followers is not None:
+            self.followers.apply(resolved, animation)
         return resolved
 
     def driver_basis(self, resolved, pose_bones):

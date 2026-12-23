@@ -168,5 +168,23 @@ with tempfile.TemporaryDirectory(prefix="mmd-time-driver-") as temporary_directo
     assert seek.reset_required
     assert seek.step_seconds == 0.0
 
+    # While playing, the timeline may be late and then make up for it; further than
+    # the time that passed plus one longest step, it was moved by hand.
+    driver = PreviewTimeDriver(fixed_hz=60, max_substeps=10)
+    driver.sample(scene_seconds=0.0, wall_seconds=10.0, playing=True)
+    driver.sample(scene_seconds=1.0 / 30.0, wall_seconds=10.033, playing=True)
+    for wall_seconds in (10.2, 10.4, 10.6):
+        assert not driver.sample(
+            scene_seconds=1.0 / 30.0, wall_seconds=wall_seconds, playing=True
+        ).reset_required
+    late = driver.sample(scene_seconds=0.7, wall_seconds=10.7, playing=True)
+    assert not late.reset_required and abs(late.step_seconds - 10.0 / 60.0) < 1.0e-12
+    jump = driver.sample(scene_seconds=1.2, wall_seconds=10.717, playing=True)
+    assert jump.reset_required and jump.source == "timeline-seek"
+    assert jump.step_seconds == 0.0
+    assert not driver.sample(
+        scene_seconds=1.2 + 1.0 / 30.0, wall_seconds=10.75, playing=True
+    ).reset_required
+
 assert not vmd_path.exists()
 print("MMD_TIME_DRIVER_UNIT_OK")

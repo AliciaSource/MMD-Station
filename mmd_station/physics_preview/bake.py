@@ -777,6 +777,9 @@ class BakeJob:
                 self._reset_working_physics_pose()
                 self._evaluate_source_action(self.simulation_start)
             else:
+                # What an earlier bake left on physics bones without keys is no
+                # place to start from.
+                self._reset_working_physics_pose()
                 self.scene.frame_set(self.simulation_start)
             self.context.view_layer.update()
             self.session = runtime.PreviewSession(

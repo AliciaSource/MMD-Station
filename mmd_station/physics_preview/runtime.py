@@ -1211,6 +1211,7 @@ class PreviewSession:
         self._refresh_hotpath_bindings()
         self.last_output_basis = self._capture_driver_rows()
         self.last_frame = (self.scene.frame_current, self.scene.frame_subframe)
+        self.start_frame = self.last_frame
         self.auto_reset_count = 0
         self.consecutive_tick_failures = 0
         self.snapshot_reset_pending = False
@@ -1525,6 +1526,9 @@ class PreviewSession:
                 self.driver_indices,
                 [self.rigid_modes[index] for _name, index in drivers],
                 members=layout.descendants(self.driver_indices),
+                followers=pose_math.AppendFollowers(
+                    layout, self.armature.pose.bones, self.driver_indices
+                ),
             )
             if self.fast_display
             else None
@@ -1844,7 +1848,12 @@ class PreviewSession:
         self.pose_input.invalidate()
         root_delta = self.root.matrix_world @ self.saved_root_matrix.inverted_safe()
         if not preserve_pose:
-            self._restore_saved_pose()
+            if (self.scene.frame_current, self.scene.frame_subframe) == self.start_frame:
+                self._restore_saved_pose()
+            elif self.canonical_output:
+                # The saved pose is the one of another frame. Here only what the
+                # preview wrote is taken off again.
+                self._restore_driver_basis()
         # A world matrix written back comes out of Blender a rounding away from what
         # was written. While the model has not been moved, the objects get their own
         # values back instead, so that running a preview leaves them, and a PMX
@@ -2233,7 +2242,8 @@ class PreviewWorld:
         self.held_seconds = 0.0
         # Where the fast display is while Blender plays.
         self.playback = PlaybackClock()
-        # The clock is the wall clock: nothing plays, a pose is being edited by hand.
+        # The time of a step comes from the wall clock: a pose is being edited by hand,
+        # or the fast display walks from one frame of the playback to the next.
         self.wall_clock = False
         self.wall_time_bank = 0.0
         # The models whose bone-following bodies the MMD DLL walks between two poses;
@@ -2308,10 +2318,10 @@ class PreviewWorld:
         return True
 
     def _advance_wall_clock(self, step_seconds, substeps):
-        """MMD DLL while a pose is edited by hand: whole 1/60 s steps, the
-        bone-following bodies walking evenly from where they were to where the pose
-        has them now, so that the velocity the solver derives for them is the
-        velocity of the edit."""
+        """MMD DLL while a pose is edited by hand and in the fast display: whole
+        1/60 s steps, the bone-following bodies walking evenly from where they were to
+        where the pose has them now, so that the velocity the solver derives for them
+        is the velocity of the edit or the motion."""
         self.wall_time_bank += step_seconds
         steps = int(self.wall_time_bank / _FIXED_STEP_SECONDS + 1.0e-4)
         if steps <= 0:
@@ -2344,6 +2354,8 @@ class PreviewWorld:
         for session in self.sessions:
             if session is not prepared_session:
                 if preserve_pose or session is preserve_pose_session:
+                    if preserve_pose and session.canonical_output:
+                        session._restore_driver_basis()
                     session._restore_start_snapshot(preserve_pose=True)
                 else:
                     session._restore_start_snapshot()
@@ -2435,12 +2447,12 @@ class PreviewWorld:
             1,
         )
         playing = _scene_is_playing(scene)
-        self.wall_clock = not playing
+        fast = self.sessions[0].fast_display
+        self.wall_clock = fast or not playing
         if playing:
             # Time held while a pose was edited does not belong to a playback.
             self.held_seconds = 0.0
             self.wall_time_bank = 0.0
-        fast = self.sessions[0].fast_display
         last_wall_seconds = self.time_driver.last_wall_seconds
         decision = self.time_driver.sample(
             scene_seconds=_scene_time_seconds(scene),
@@ -2449,9 +2461,9 @@ class PreviewWorld:
         )
         if decision.reset_required:
             self.playback.stop()
-            # The fast display shows the frame the timeline went to; the start
+            # Physics starts again from the frame the timeline went to; the start
             # snapshot would put another pose there.
-            self.reset(preserve_pose=fast)
+            self.reset(preserve_pose=True)
             decision = self.time_driver.sample(
                 scene_seconds=_scene_time_seconds(scene),
                 wall_seconds=wall_seconds,
@@ -2725,7 +2737,28 @@ def _ensure_preview_model_ids_deferred():
     return None
 
 
+@persistent
+def _follow_frame_change(scene, _depsgraph=None):
+    """Blender does not report going to another frame as an update. The pose of the
+    frame is evaluated now. The default display draws it as soon as this round of the
+    main loop ends, so the physics is put on it before, also over the keys a motion may
+    have on physics bones."""
+    if not _ACTIVE_SESSIONS or not scene_access_allowed():
+        return
+    sessions = [session for session in _ACTIVE_SESSIONS.values() if session.scene is scene]
+    for session in sessions:
+        session.pose_input.frame_evaluated()
+        # Keys on physics bones took the results off them; nobody cleared the pose.
+        session.last_frame = None
+    if any(not session.fast_display for session in sessions) and bpy.app.timers.is_registered(
+        _timer_tick
+    ):
+        bpy.app.timers.unregister(_timer_tick)
+        bpy.app.timers.register(_timer_tick, first_interval=0.0)
+
+
 _SCENE_HANDLERS = (
+    (bpy.app.handlers.frame_change_post, _follow_frame_change),
     (bpy.app.handlers.save_pre, _leave_before_save),
     (bpy.app.handlers.save_post, _enter_after_save),
     (bpy.app.handlers.save_post_fail, _enter_after_save),
