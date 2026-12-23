@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.0.5
 
 - Fix physics not moving during playback in "Blender Display" when one model is previewed. This was broken in v1.0.4: the preview waited for an update Blender does not report when the frame changes. Every frame now shows the physics of that frame, the same as a bake writes, also when the motion has keys on physics bones; before v1.0.4 such bones (often the breast bones) flickered between physics and motion.
 
