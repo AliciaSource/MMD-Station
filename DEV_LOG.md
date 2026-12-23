@@ -1,5 +1,14 @@
 # Development Log
 
+## 2026-12-23 - v1.0.5 正式版
+
+- 目的：用户授权 push 并发布。`_version.py` 的 `PRERELEASE` 设为 `None`，版本 `(1, 0, 5)`；交付 v1.0.4 之后的全部提交。功能代码与上一条开发版一致，发布轮没有再改。
+- 发布说明：拉伸的数字改为两个公开安装包的实测值。同一段 5 帧一圈的转身做快速烘焙（5.3.0，MMD 本体目标），Joint 两端错开的最大距离：達妮婭 v1.0.4 250%、本版本 28%；Rossi 205%、163%。達妮婭的 PMX Editor 目标两版相同（29%）。
+- 验证：
+  - 候选 ZIP 的 76 个文件与提交内容一致（DLL 逐字节，文本只差换行）。
+  - 解压后的安装包连同测试放进独立目录，默认矩阵加一项「全部模块都从该包加载」，4.4.3 / 5.2.1 LTS / 5.3.0 共 126 / 126；离线单测 29 / 29。本机 4.5 没有可执行文件，4.5 LTS 未测。
+- 发布：目标为 AliciaSource/MMD-Station 的 `main` 与 `v1.0.5`；最终 ZIP 由 `pack.ps1 -Ref v1.0.5` 生成，附在同名 GitHub Release。工作树里原有的 ABI5 DLL 改动未提交，也不在包内。4.4 与 5.3 的源码 Junction 保持不变。
+
 ## 2026-12-23 - v1.0.5-dev MMD 本体目标补上「拉回跑远的刚体」
 
 - 目的：玩家反馈快速旋转会拉伸。与 MikuMikuDance 9.32 x64 本体对照后，极快的转身里插件拉得比 MMD 长得多；用户要求拿出代码证据，并把规则补进「MMD 本体」目标。
@@ -926,8 +935,3 @@
 
 - 修正 Morph 编辑器“刷新”只重建面板缓存、不会从模型恢复缺失顶点 Morph 的问题。刷新现在扫描当前 MMD Root 的实际模型 Mesh ShapeKeys，按 `mmd_tools` 规则跳过 Basis 与 `mmd_` 内部键，并为面板中不存在的 ShapeKey 补建同名 Vertex Morph；Root 下的 `.placeholder` 不属于模型 Mesh，因此其中仅作为运行时滑块的孤立键不会被误补回面板。
 - 顶点 Tab 的减号现在在删除 Vertex Morph 元数据前，同步移除当前勾选项（无勾选时为活动项）在全部模型 Mesh 及 `.placeholder` 中的同名 ShapeKey；其它 Morph Tab 的删除语义保持不变。`tests/mmd_morph_editor_regression.py` 覆盖双 Mesh 恢复、`.placeholder` 排除、无勾选活动项删除及实际/代理 ShapeKey 一并移除。Blender 4.4.3 focused regression 输出 `MMD_MORPH_EDITOR_REGRESSION_OK`，`py_compile` 与 `git diff --check` 通过。版本保持 V0.1.8，真实 Blender 4.4 使用源码 Junction，未打包 ZIP、未 push。
-
-## 2026-08-28 - V0.1.8 全局活动项快捷移动
-
-- 统一 MMD Station 的列表移动规则：Morph 主列表、Morph 详情列表及 MMD 查看器的“置顶 / 上移 / 下移 / 置底”在没有任何勾选项时，直接作用于蓝色活动项；存在勾选项时仍按原有稳定块逻辑移动全部勾选项。三处悬停说明同步标明未勾选回退行为。
-- 三处最后两个“插入活动项前 / 后”保持原边界，仍必须至少显式勾选一个项目作为待移动块，不会把活动项本身当作隐式待移动项。`tests/mmd_morph_editor_regression.py` 覆盖 Morph 主列表与详情列表的四向回退及锚点拒绝；`tests/mmd_ordering_user_control_regression.py` 覆盖 MMD 查看器的通用排序规则。Blender 4.4.3 focused regression 输出 `MMD_MORPH_EDITOR_REGRESSION_OK` 与 `MMD_ORDERING_USER_CONTROL_REGRESSION_OK`，`py_compile` 和 `git diff --check` 通过。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
