@@ -1,5 +1,14 @@
 # Development Log
 
+## 2026-12-23 - v1.0.4 正式版
+
+- 目的：用户授权 push 并发布新版本。`_version.py` 的 `PRERELEASE` 设为 `None`，版本 `(1, 0, 4)`；交付 v1.0.3 之后的全部提交。功能代码与上一条开发版一致，发布轮没有再改。
+- 发布说明：对照 v1.0.3 重新核实了写给用户的比较。達妮婭工程（4.4.3，367 个刚体）：物理预览运行时存盘再存一次，v1.0.3 的 30 个网格只剩 3 个，本版本 30 个；只存过一次的文件里 30 个网格都能用「追加」取回；重置物理 1.14 → 0.35 s。
+- 验证：
+  - 候选 ZIP 的 75 个文件与提交内容一致（DLL 逐字节，文本只差换行）。
+  - 解压后的安装包连同测试放进独立目录，默认矩阵加一项「全部模块都从该包加载」，4.4.3 / 5.2.1 LTS / 5.3.0 共 120 / 120；离线单测 29 / 29。本机 4.5 没有可执行文件，4.5 LTS 未测。
+- 发布：目标为 AliciaSource/MMD-Station 的 `main` 与 `v1.0.4`；最终 ZIP 由 `pack.ps1 -Ref v1.0.4` 生成，附在同名 GitHub Release。工作树里原有的 ABI5 DLL 改动未提交，也不在包内。4.4 与 5.3 的源码 Junction 保持不变。
+
 ## 2026-12-23 - v1.0.4-dev 极速模式重做；预览中存盘不再丢网格；MMD IK 接管每帧更快
 
 - 目的：用户不喜欢原来的极速模式，要求重新设计，且不要 MMD 材质预览。检查过程中又发现两类问题：Blender 显示的物理预览运行时存盘会损坏文件；IK 接管对外形与源 PMX 不同的模型误判动作被改过。
@@ -886,8 +895,3 @@
 
 - Morph 编辑器的材质、UV、骨骼、顶点、群组五个 Tab 在勾选操作行统一新增“清理”按钮；操作范围严格限定为当前 Tab 的已勾选项，只移除详情为空的 Morph，不再像普通删除按钮那样在无勾选时回退删除活动行。有详情的勾选项保持不变：材质/骨骼/群组按 offset 行判断，顶点按模型中的同名 ShapeKey 判断，UV 同时支持 offset 数据与 `VERTEX_GROUP` 模式下的对应 UV Vertex Group。
 - `tests/mmd_morph_editor_regression.py` 新增五个 Tab 的空项清理、后续 Tab 不被提前波及、有详情项保留、无勾选及无空项拒绝执行的回归覆盖。Blender 4.4.3 focused regression 输出 `MMD_MORPH_EDITOR_REGRESSION_OK`；`py_compile` 与 `git diff --check` 通过。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
-
-## 2026-08-28 - V0.1.8 中线 `_M` 刚体参与镜像 Joint
-
-- 修复“创建镜像 Joint / 同步镜像 Joint”在一端为中线 `_M` 刚体时直接计为跳过的问题。`_M` 仍保留为普通无左右名称的镜像副本标记；但当该刚体确实位于骨架局部 X 中线时，Joint 镜像端点解析现在允许左右两侧共享它，不再因为 `_source_side == "M"` 错误拒绝已有的另一侧端点。
-- `tests/mirror_underscore_suffix_regression.py` 新增中线 `_M` 可共享、非中线 `_M` 不可误共享的边界回归。Blender 4.4.3 focused regression 输出 `MIRROR_UNDERSCORE_SUFFIX_REGRESSION_OK`；另以 `D:\MMD\模型\Alicia\鳴潮-達尼婭\達尼婭\24.blend` 只读载入并在内存中验证 `左Bone_Piao210`：创建得到右侧 Joint，随后同步成功，两个阶段均 `skipped=0`，未保存测试工程。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
