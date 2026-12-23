@@ -79,6 +79,7 @@ def test_parallel_solver_step_does_not_read_rna():
         mmd_sources = ()
         editor_models = ()
         kinematic_walkers = ()
+        joint_pulls = ()
         solver = SimpleNamespace(step=lambda *args: calls.append(args))
         take_step_seconds = namespace["take_step_seconds"]
         _advance = namespace["_advance"]

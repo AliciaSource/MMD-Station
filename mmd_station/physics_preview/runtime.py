@@ -28,7 +28,7 @@ from .ffi import (
     pmx_euler_to_blender_quaternion,
     transform_to_components,
 )
-from . import fast_scene, mmd_pose_source, pmx_editor_host, pmx_export, pose_math
+from . import fast_scene, mmd_host, mmd_pose_source, pmx_editor_host, pmx_export, pose_math
 from .fast_playback import PlaybackClock, PlaybackPoses
 from .pose_pipeline import PoseInputAdapter, PoseView
 from .presentation_proxy import PhysicsPresentationProxy, put_back_sources
@@ -1222,6 +1222,7 @@ class PreviewSession:
         self.solver = None
         self.body_offset = 0
         self.joint_offset = 0
+        self.joint_pull = None
         self.pending_type_zero_displays = ()
         self.pose_input = PoseInputAdapter(self)
         self.input_pending = False
@@ -2249,6 +2250,9 @@ class PreviewWorld:
         # The models whose bone-following bodies the MMD DLL walks between two poses;
         # like mmd_sources, collected on the main thread and read by the step worker.
         self.kinematic_walkers = ()
+        # MikuMikuDance's rule for bodies a joint has lost, one per model, when the
+        # world runs its DLL; like mmd_sources, read by the step worker.
+        self.joint_pulls = ()
 
     def add(self, session):
         self.sessions.append(session)
@@ -2271,6 +2275,9 @@ class PreviewWorld:
             self.kinematic_walkers = tuple(
                 walker for walker in self.kinematic_walkers if walker is not session
             )
+        self.joint_pulls = tuple(
+            pull for pull in self.joint_pulls if pull is not session.joint_pull
+        )
         self.sessions.remove(session)
         session.world = None
         session.solver = None
@@ -2313,6 +2320,8 @@ class PreviewWorld:
         if self.wall_clock:
             return self._advance_wall_clock(step_seconds, substeps)
         self.solver.step(step_seconds, substeps)
+        if self.joint_pulls:
+            mmd_host.pull_far_bodies(self.solver, self.joint_pulls)
         for walker in self.kinematic_walkers:
             walker._commit_kinematic_goal()
         return True
@@ -2336,6 +2345,8 @@ class PreviewWorld:
             for walker in self.kinematic_walkers:
                 walker._blend_kinematic_targets(step / steps)
             solver.step(_FIXED_STEP_SECONDS, 1)
+        if self.joint_pulls:
+            mmd_host.pull_far_bodies(solver, self.joint_pulls)
         for walker in self.kinematic_walkers:
             walker._commit_kinematic_goal()
         return True
@@ -2395,8 +2406,20 @@ class PreviewWorld:
             session._target_keys = None
             session._kinematic_goal = None
             session._kinematic_applied = None
+            session.joint_pull = (
+                mmd_host.JointPull(
+                    session.body_descs, session.joint_descs, session.body_offset
+                )
+                if self.solver_target == "MMD" and session.joint_descs
+                else None
+            )
         if old_solver is not None:
             old_solver.close()
+        self.joint_pulls = tuple(
+            session.joint_pull
+            for session in self.sessions
+            if session.joint_pull is not None
+        )
         self.mmd_sources = tuple(
             session.pose_source
             for session in self.sessions

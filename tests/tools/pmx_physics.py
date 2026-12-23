@@ -30,6 +30,11 @@ class _Reader:
 
 def read(path):
     """(bodies, joints): lists of dicts with the file's own values, PMX axes and units."""
+    return read_with_bones(path)[:2]
+
+
+def read_with_bones(path):
+    """(bodies, joints, bone positions)."""
     reader = _Reader(Path(path).read_bytes())
     if reader.data[:4] != b"PMX ":
         raise ValueError("not a PMX file")
@@ -56,10 +61,12 @@ def read(path):
         reader.skip(1 if shared else texture)
         reader.text(utf8)
         reader.skip(4)
+    bone_positions = []
     for _ in range(reader.get("i")):
         reader.text(utf8)
         reader.text(utf8)
-        reader.skip(12 + bone + 4)
+        bone_positions.append(reader.get("3f"))
+        reader.skip(bone + 4)
         flags = reader.get("H")
         reader.skip(bone if flags & 0x0001 else 12)
         if flags & 0x0300:
@@ -115,4 +122,4 @@ def read(path):
             "angular_lower": reader.get("3f"), "angular_upper": reader.get("3f"),
             "linear_spring": reader.get("3f"), "angular_spring": reader.get("3f"),
         })
-    return bodies, joints
+    return bodies, joints, bone_positions

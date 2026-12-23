@@ -8,4 +8,6 @@
 
 - Fast Mode: bones that take part of the movement of a physics bone through an append transform now move with it. On models whose breast skin is weighted to such bones, the skin was up to 18 degrees off. Physics also advances in whole 1/60 s steps, so the result no longer depends on the refresh rate.
 
+- "MMD" physics target: parts that a very fast turn tears away from the body are now put back the way MikuMikuDance does it. MikuMikuDance checks every joint once per frame and returns a body that is too far away; this step was missing, so hair and clothes stretched much farther than in MikuMikuDance. With one full turn in 5 frames, the largest stretch on a test model went from 256% of the model's height to 21%, the same as in MikuMikuDance. This applies to both display modes and to baking; bake again to get it. The "PMX Editor" target already had its own version of this and is unchanged.
+
 - "Playback Bake" and continued bakes no longer start from the pose an earlier bake left on the physics bones; they now give the same result as "Fast Bake".

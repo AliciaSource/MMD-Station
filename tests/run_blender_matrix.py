@@ -28,6 +28,7 @@ CASES = (
     "mmd_io_regression", "mmd_material_order_regression", "mmd_morph_editor_regression",
     "mmd_morph_unbind_regression",
     "mmd_ik_memory_undo_regression", "mmd_ik_motion_edit_regression",
+    "mmd_joint_pull_regression",
     "mmd_pose_source_regression",
     "pmx_editor_drive_regression", "physics_rest_binding_regression",
     "physics_interactive_drag_regression", "physics_playback_regression",

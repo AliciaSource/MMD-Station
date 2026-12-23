@@ -24,6 +24,7 @@ from ..mmd_ik_runtime.vmd_hook import (
     SOURCE_SHA256_KEY,
     SOURCE_VMD_KEY,
 )
+from . import mmd_host
 from .ffi import BasisTransform
 
 
@@ -194,14 +195,21 @@ def advance(world, step_seconds):
                 solver,
                 target if step == count else begin + (target - begin) * (step / count),
             )
-        _step(world)
+        _step(world, pull=step == count)
     return True
 
 
-def _step(world):
+def _step(world, pull):
+    """``pull``: this is the last step of a shown frame. MikuMikuDance puts bodies that
+    a joint has lost back then, before the bones follow the bodies."""
     solver = world.solver
     solver.step_raw(STEP_SECONDS, MAX_SUBSTEPS)
-    rows = np.frombuffer(solver.basis_transforms(), dtype=np.float32).reshape(-1, ROW)
+    buffer = (
+        mmd_host.pull_far_bodies(solver, world.joint_pulls)
+        if pull
+        else solver.basis_transforms()
+    )
+    rows = np.frombuffer(buffer, dtype=np.float32).reshape(-1, ROW)
     for source in world.mmd_sources:
         source.feed_back(rows[source.body_offset : source.body_offset + source.body_count])
 
@@ -223,4 +231,4 @@ def restart(world):
             source.place(solver)
     for source in sources:
         source.resubmit(solver)
-    _step(world)
+    _step(world, pull=True)

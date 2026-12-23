@@ -6,8 +6,12 @@ before and after.  Here every call is replayed in order:
 
 * bone-following bodies get MikuMikuDance's motion state for that call, through the
   solver's own set_body_target_basis;
-* a dynamic body is touched only where MikuMikuDance itself rewrote it between two
-  calls (its physics resets while not playing); those states are copied in;
+* where MikuMikuDance rewrote nearly all dynamic bodies between two calls (its physics
+  resets while not playing), their states are copied in;
+* where it rewrote single bodies, it put back what a joint had lost: the add-on's own
+  rule (mmd_host) runs instead. On MikuMikuDance's own bodies after the last call it
+  must give exactly the bodies the next call begins with. The distances the joints
+  allow come from MikuMikuDance's own arithmetic here (tools/mmd_joint_lengths.py);
 * everything else is left to evolve on its own, so any drift stays and is reported.
 
 After each call all bodies' 12 transform floats are compared bit for bit, and then the
@@ -35,9 +39,11 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "tests"))
 
 import mmd_station
-from mmd_station.physics_preview import ffi, runtime
+from mmd_station.physics_preview import ffi, mmd_host, runtime
+from tools import mmd_joint_lengths, pmx_physics
 
 
 MODEL = Path(
@@ -51,6 +57,8 @@ REPORT = Path(os.environ.get("SPX_MMD_ORACLE_REPORT", Path(os.environ["TEMP"]) /
 HOOK = REPO / "tests" / "tools" / "bin" / "mmd_raw_replay_hook.dll"
 BODY = np.dtype([("values", "<f4", 48), ("activation", "<i4"), ("flags", "<i4")])
 KINEMATIC = 2
+# A physics reset puts at least this share of the dynamic bodies somewhere else.
+RESET_SHARE = 0.9
 
 
 def read_trace(path):
@@ -159,12 +167,23 @@ settings.preview_frequency = 60
 for obj in scene.objects:
     if getattr(obj, "mmd_type", "") == "ROOT":
         obj.spx_physics_preview_selected = obj == root
+# The replay begins where the bodies were created, not on the pose of the scene.
+runtime.PreviewSession._place_bodies_on_pose = lambda _session: None
 session = runtime.start_preview(bpy.context)[0]
 if bpy.app.timers.is_registered(runtime._timer_tick):
     bpy.app.timers.unregister(runtime._timer_tick)
 solver = session.world.solver
 names = [rigid.name for rigid in session.rigids]
 body_count = len(names)
+file_bodies, file_joints, bone_positions = pmx_physics.read_with_bones(MODEL)
+pull = session.joint_pull
+assert [(joint["body_a"], joint["body_b"]) for joint in file_joints] == list(
+    zip(pull.first.tolist(), pull.second.tolist())
+)
+allowed = mmd_joint_lengths.allowed_distances(file_bodies, file_joints, bone_positions)
+allowed_error = float(np.abs(pull.allowed - allowed).max())
+assert allowed_error < 1.0e-5, allowed_error
+pull.allowed = allowed
 
 
 def solver_rows():
@@ -175,10 +194,27 @@ def solver_rows():
     return rows
 
 
+class PullOnly:
+    def reset_body_matrix(self, _index, _target):
+        pass
+
+
+def pulled_rows(values):
+    """The rule on these bodies, without a solver; basis first, like the trace."""
+    buffer = (ffi.BasisTransform * body_count)()
+    table = np.frombuffer(buffer, dtype=np.float32).reshape(body_count, 12)
+    table[:, :3], table[:, 3:] = values[:, 9:12], values[:, 0:9]
+    for pull in session.world.joint_pulls:
+        pull.apply(PullOnly(), buffer)
+    return np.concatenate((table[:, 3:], table[:, :3]), axis=1)
+
+
 rows = []
 previous_post = None
 first_difference = None
 forced_total = 0
+pulled_calls = pulled_bodies = 0
+wrong_pulls = []
 for record in calls:
     pre, post = record["pre"], record["post"]
     if len(pre) != body_count + 1:
@@ -195,7 +231,15 @@ for record in calls:
             (bits(previous_post["values"][:, 0:12]) != bits(pre["values"][:, 0:12])).any(axis=1)
             | (bits(previous_post["values"][:, 36:42]) != bits(pre["values"][:, 36:42])).any(axis=1)
         ) & ~kinematic
-        modes[rewritten] = 1
+        if 0 < rewritten.sum() < RESET_SHARE * (~kinematic).sum():
+            pulled = pulled_rows(previous_post["values"])
+            pulled_calls += 1
+            pulled_bodies += int(rewritten.sum())
+            if (bits(pulled)[~kinematic] != bits(pre["values"][:, 0:12])[~kinematic]).any():
+                wrong_pulls.append(record["call"])
+            mmd_host.pull_far_bodies(solver, session.world.joint_pulls)
+        else:
+            modes[rewritten] = 1
     forced = int((modes == 1).sum())
     forced_total += forced
     before = solver_rows()
@@ -272,6 +316,10 @@ report = {
     "positive_steps": sum(row["step"] > 0 for row in rows),
     "exact_calls": sum(exact_flags),
     "calls_with_forced_dynamic_state": sum(row["forced_bodies"] > 0 for row in rows),
+    "largest_error_of_an_allowed_distance": allowed_error,
+    "calls_with_pulled_bodies": pulled_calls,
+    "pulled_bodies": pulled_bodies,
+    "calls_with_a_wrong_pull": wrong_pulls,
     "longest_unforced_exact_run": {"calls": longest[0], "positive_steps": longest[1]},
     "first_difference": first_difference,
     "calls_with_identical_field": field_calls,
@@ -290,6 +338,7 @@ for row in rows:
         print("MMD_RAW_CONTINUOUS_FIRST_BAD", json.dumps(row), flush=True)
         break
 assert rows, "the trace holds no call with this model's body count"
+assert not wrong_pulls, wrong_pulls
 assert report["exact_calls"] == len(rows), f"{len(rows) - report['exact_calls']} of {len(rows)} calls differ"
 assert all(count == len(rows) for count in field_calls.values()), field_calls
 print("MMD_RAW_CONTINUOUS_OK", len(rows), *longest)

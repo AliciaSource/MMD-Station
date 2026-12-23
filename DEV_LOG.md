@@ -1,5 +1,26 @@
 # Development Log
 
+## 2026-12-23 - v1.0.5-dev MMD 本体目标补上「拉回跑远的刚体」
+
+- 目的：玩家反馈快速旋转会拉伸。与 MikuMikuDance 9.32 x64 本体对照后，极快的转身里插件拉得比 MMD 长得多；用户要求拿出代码证据，并把规则补进「MMD 本体」目标。
+- 依据：反汇编 `MikuMikuDance.exe`。主循环在一帧的物理步之后（`0x2c849`）对每个模型调用 `0xc3470`：两端刚体的距离比允许距离多出 2 或更多的 Joint，把第二个刚体放回允许距离处，旋转不变、速度清零。对全部 Joint 生效；允许距离包括平移限制的行程。地址表与核对结果见 `docs/physics-parity-audit-20261203.md` 的「拉回跑远的刚体」。
+- 关键文件：`mmd_station/physics_preview/mmd_host.py`（新）、`runtime.py`、`mmd_pose_source.py`、`cache.py`；`tests/mmd_joint_pull_regression.py`（新，并入默认矩阵）、`tests/mmd_raw_continuous_parity.py`、`tests/tools/mmd_joint_lengths.py`（新）、`tests/tools/pmx_physics.py`、`tests/test_bake_isolation.py`。
+- 行为：
+  - 每次推进的最后一步之后执行一次。Blender 显示、极速模式、手动改姿态、两种姿态来源、两种烘焙都经过它；「MMD 原生求值」回灌给求值器的是拉回之后的矩阵。
+  - 动作平缓、没有刚体被甩开时，结果与之前相同。
+  - 物理缓存的上下文加入这条规则：MMD 本体目标以前烘焙留下的检查点不再用于续烘。已经烘焙好的动作不会变，要重新烘焙才有新结果。
+- 波及：PMX Editor 目标不变，它用的是编辑器自己的规则（只看平移锁死的 Joint）。DLL 不变。没有新的设置和界面文字。
+- 结果：Joint 两端错开的最大距离，占模型身高。達妮婭 5 帧一圈 256% → 21%（MMD 21.5%），Rossi 5 帧一圈 309% → 178%（MMD 174%），達妮婭舞蹈转身 15.0% → 12.8%（MMD 13.8%）。普通快转身里剩下的拉伸 MMD 本体也有。
+- 验证：
+  - MMD 的四份轨迹里共 918 次改写，规则逐位给出相同的位置，没有多出或漏掉的刚体；在 MMD 的临时副本里关掉这处判断后，改写变为 0 次。
+  - 新抓的一段 Rossi 转身（`_archive/parity-oracles/mmd932-rossi-spin-20261223`）连续重放 212 / 212 逐位相同，含 168 次拉回，4.4.3 / 5.2.1 LTS / 5.3.0 结果一致；12 月 3 日的第二份轨迹 396 / 396。
+  - `mmd_raw_continuous_parity.py` 此前因为启动时刚体改为摆到当前姿态而无法运行，已修好。
+  - 真实窗口（隐藏桌面，5.3.0，達妮婭 406 个刚体）两种显示方式播放时都在拉回；每次检查的耗时中位 0.1 ms，最大 1.9 ms。
+  - 默认矩阵 4.4.3 / 5.2.1 LTS / 5.3.0 共 123 / 123（41 项 × 3）；离线单测 29 / 29。
+- 未解决：Rossi 从静置姿态开始的一份转身轨迹，第 2 步有 8 个刚体末位与 MMD 不同（最大 8e-6 单位），发生在任何拉回之前，属于解算核心，原因未查。
+- 教训：关于 MMD 行为的结论要先读代码再用轨迹核对。只看轨迹时，曾误以为它与 PMX Editor 的规则相同。
+- 版本：v1.0.5-dev，源码 Junction 直接生效，不打包 ZIP、不 push。
+
 ## 2026-12-23 - v1.0.5-dev 修复播放时物理消失；跳帧、付与跟随、重复烘焙
 
 - 目的：玩家反馈 v1.0.4：启用物理后播放，物理消失；播放中跳帧出错；快速旋转时拉伸；预览里胸部物理不对（v1.0.3 也有）；烘焙好像也有问题。
@@ -15,7 +36,7 @@
   - 停在同一帧再点一次时间轴，不再被当成清空姿态而重置物理。
   - 极速模式补算付与骨骼（`AppendFollowers`，每次求姿态多 0.15–0.22 ms）；播放时只按整个 1/60 秒步前进，结果与刷新率无关。
   - 播放烘焙开始前让物理骨骼归位，与快速烘焙一致。
-- 快速旋转的拉伸不是显示方式或烘焙的问题，本次没有改变它：10 帧转 355° 的一段动作（達妮婭，MMD 本体）里，极速、Blender 显示与逐帧步进的最大拉伸都在身高的 20%–23%。同一段的烘焙，v1.0.3 为 48%，现在 22%；PMX Editor 目标 36% 对 21%；庄方宜 21% 对 8%。没有与 MikuMikuDance 本体在这一段上对照。
+- 快速旋转的拉伸不是显示方式或烘焙的问题，本次没有改变它：10 帧转 355° 的一段动作（達妮婭，MMD 本体）里，极速、Blender 显示与逐帧步进的最大拉伸都在身高的 20%–23%。同一段的烘焙，v1.0.3 为 48%，现在 22%；PMX Editor 目标 36% 对 21%；庄方宜 21% 对 8%。当时没有与 MikuMikuDance 本体在这一段上对照；后来对照发现 MMD 目标少了一条规则，见上一条。
 - 波及：物理解算、DLL 与快速烘焙的结果不变（生成的链条与 v1.0.4 逐位相同）。
 - 验证：
   - 新回归在 v1.0.4 上于第 2 帧失败，在本版本 4.4.3 / 5.2.1 LTS / 5.3.0 通过。
@@ -910,8 +931,3 @@
 
 - 统一 MMD Station 的列表移动规则：Morph 主列表、Morph 详情列表及 MMD 查看器的“置顶 / 上移 / 下移 / 置底”在没有任何勾选项时，直接作用于蓝色活动项；存在勾选项时仍按原有稳定块逻辑移动全部勾选项。三处悬停说明同步标明未勾选回退行为。
 - 三处最后两个“插入活动项前 / 后”保持原边界，仍必须至少显式勾选一个项目作为待移动块，不会把活动项本身当作隐式待移动项。`tests/mmd_morph_editor_regression.py` 覆盖 Morph 主列表与详情列表的四向回退及锚点拒绝；`tests/mmd_ordering_user_control_regression.py` 覆盖 MMD 查看器的通用排序规则。Blender 4.4.3 focused regression 输出 `MMD_MORPH_EDITOR_REGRESSION_OK` 与 `MMD_ORDERING_USER_CONTROL_REGRESSION_OK`，`py_compile` 和 `git diff --check` 通过。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。
-
-## 2026-08-28 - V0.1.8 Group Morph 失效详情参与清理
-
-- 扩展 Morph 编辑器“清理”的 Group Morph 判定：详情行引用的目标 Morph 已从其它 Tab 删除、并在详情列表显示三角感叹号时，该行不再算作有效详情；已勾选 Group Morph 的全部详情均失效时会被清理。混合包含有效引用与失效引用的 Group Morph 仍整体保留，避免因单条坏引用误删仍有用途的群组。
-- `tests/mmd_morph_editor_regression.py` 新增“Vertex Morph 先清理后 Group 引用变为失效”的顺序回归，并覆盖全失效 Group 可清理、有效与失效混合 Group 保留。Blender 4.4.3 focused regression 输出 `MMD_MORPH_EDITOR_REGRESSION_OK`；`py_compile` 与 `git diff --check` 通过。版本保持 V0.1.8，源码 Junction 直接生效，不打包 ZIP、不 push。

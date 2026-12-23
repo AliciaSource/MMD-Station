@@ -73,6 +73,10 @@ def context_hash(root, source_action, session, settings):
         # Checkpoints written before the PMX Editor DLL was driven the editor's way
         # belong to another world and another sequence.
         _hash_value(digest, "pmx-editor-drive")
+    if session.solver_target == "MMD":
+        # Checkpoints written before bodies a joint has lost were put back the way
+        # MikuMikuDance does it.
+        _hash_value(digest, "mmd-joint-pull")
     if ik_evaluator.is_live(root):
         # The legs stand elsewhere, and with them the bodies that follow them.
         _hash_value(digest, "mmd-ik")
